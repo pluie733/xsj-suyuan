@@ -6,7 +6,7 @@
 <meta name="theme-color" content="#ffffff">
 <title>小手机溯源 · 二传 二改 二贩扫描</title>
 <meta name="description" content="开源、免费的小手机查重工具：放入原作和疑似版本，比对代码、文案、图片和作者特征，给出二传 / 二改 / 疑似二贩的判断和证据报告。">
-<link rel="stylesheet" href="style.css?v=1">
+<link rel="stylesheet" href="style.css?v=2">
 </head>
 <body>
 <main id="app">
@@ -18,29 +18,31 @@
     </div>
   </header>
 
-  <p class="lead">放入<b>原作</b>和<b>疑似版本</b>，在你自己的浏览器里比对代码、文案、图片和作者特征。文件不会上传到任何服务器。</p>
+  <p class="lead">小手机、世界书、人设卡、美化包、文字都能查。放入<b>原作</b>和<b>疑似版本</b>，在你自己的浏览器里比对代码、文字、图片、配色和作者特征，还会列出两边出现的账号 ID。文件不会上传到任何服务器。</p>
 
   <section class="pair">
     <div class="side" id="sideA">
       <div class="tag"><span class="no">A</span>原作</div>
-      <div class="tabs"><button class="on" data-m="url">贴链接</button><button data-m="file">传文件</button></div>
+      <div class="tabs"><button class="on" data-m="url">贴链接</button><button data-m="file">传文件</button><button data-m="text">粘贴文字</button></div>
       <div class="in in-url"><input type="url" placeholder="https://原作的小手机链接" autocomplete="off" autocapitalize="off" spellcheck="false"></div>
       <div class="in in-file hide">
-        <label class="drop"><input type="file" multiple accept=".zip,.html,.htm,.js,.mjs,.css,.json,.txt,.png,.jpg,.jpeg,.webp,.gif,.svg">
-          <span>选择 zip / html / js / 图片<br><small>可多选</small></span></label>
+        <label class="drop"><input type="file" multiple accept=".zip,.html,.htm,.js,.mjs,.css,.json,.txt,.md,.docx,.png,.jpg,.jpeg,.webp,.gif,.svg">
+          <span>小手机 zip、世界书 / 人设卡 json 或 png、美化包、txt、docx、图片<br><small>可多选</small></span></label>
         <div class="picked"></div>
       </div>
+      <div class="in in-text hide"><textarea rows="6" placeholder="粘贴人设、世界书、提示词或任何文字"></textarea></div>
     </div>
     <div class="vs">vs</div>
     <div class="side" id="sideB">
       <div class="tag"><span class="no">B</span>疑似版本</div>
-      <div class="tabs"><button class="on" data-m="url">贴链接</button><button data-m="file">传文件</button></div>
+      <div class="tabs"><button class="on" data-m="url">贴链接</button><button data-m="file">传文件</button><button data-m="text">粘贴文字</button></div>
       <div class="in in-url"><input type="url" placeholder="https://疑似二传/二改的链接" autocomplete="off" autocapitalize="off" spellcheck="false"></div>
       <div class="in in-file hide">
-        <label class="drop"><input type="file" multiple accept=".zip,.html,.htm,.js,.mjs,.css,.json,.txt,.png,.jpg,.jpeg,.webp,.gif,.svg">
-          <span>选择 zip / html / js / 图片<br><small>可多选</small></span></label>
+        <label class="drop"><input type="file" multiple accept=".zip,.html,.htm,.js,.mjs,.css,.json,.txt,.md,.docx,.png,.jpg,.jpeg,.webp,.gif,.svg">
+          <span>小手机 zip、世界书 / 人设卡 json 或 png、美化包、txt、docx、图片<br><small>可多选</small></span></label>
         <div class="picked"></div>
       </div>
+      <div class="in in-text hide"><textarea rows="6" placeholder="粘贴人设、世界书、提示词或任何文字"></textarea></div>
     </div>
   </section>
 
@@ -54,10 +56,14 @@
     <ol>
       <li><b>代码原样</b>：把两边的代码切成连续片段逐段比对，算出原作有多少被原样搬进了疑似版本。</li>
       <li><b>改名后的结构</b>：把变量名、文字都抹掉只看骨架，改了名字、换了文案也能认出来。</li>
-      <li><b>文案与提示词</b>：比对所有中文句子和字符串，包括内置提示词、说明文字。</li>
+      <li><b>文字与洗稿</b>：一字不差的段落，和换了说法、调了语序的改写段落，都会成对列出来。</li>
+      <li><b>世界书</b>：逐条对比条目内容和关键词，标出 A 的第几条对应 B 的第几条。</li>
+      <li><b>人设卡</b>：支持 json 和 png 角色卡，逐项对比描述、性格、场景、开场白、示例对话，角色改名也能认出来。</li>
+      <li><b>美化</b>：比对 CSS、配色、图标和壁纸（json 里内嵌的图片也会拆出来比）。</li>
       <li><b>图片</b>：完全相同的文件，或者压缩、改尺寸后看起来一样的图，都会被找出来。</li>
       <li><b>作者特征</b>：独特的存储键名、类名、函数名，作者署名有没有被删掉。</li>
       <li><b>二贩迹象</b>：疑似版本里新出现的卡密、激活码、购买、闲鱼、加 QQ/微信 等字样。</li>
+      <li><b>ID 线索</b>：两边出现的 QQ、微信、小红书、抖音、B站、微博、闲鱼、邮箱、作者名，标出哪些只在疑似版本里。</li>
     </ol>
     <p class="note">结果只是参考证据，不是法律结论。通用模板、同一个公共库、同一份教程代码都可能让相似度偏高，请结合报告里的具体片段判断。</p>
   </section>
@@ -67,6 +73,6 @@
     <p><a href="https://github.com/pluie733/xsj-suyuan" target="_blank" rel="noopener">GitHub 源码</a></p>
   </footer>
 </main>
-<script src="app.js?v=1"></script>
+<script src="app.js?v=2"></script>
 </body>
 </html>
