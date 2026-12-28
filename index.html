@@ -6,7 +6,7 @@
 <meta name="theme-color" content="#ffffff">
 <title>小手机溯源 · 二传 二改 二贩扫描</title>
 <meta name="description" content="开源、免费的小手机查重工具：放入原作和疑似版本，比对代码、文案、图片和作者特征，给出二传 / 二改 / 疑似二贩的判断和证据报告。">
-<link rel="stylesheet" href="style.css?v=3">
+<link rel="stylesheet" href="style.css?v=4">
 </head>
 <body>
 <main id="app">
@@ -18,9 +18,17 @@
     </div>
   </header>
 
-  <nav class="modes" id="modes"><button class="on" data-m="q">一键查贩子</button><button data-m="r">登记原作</button><button data-m="c">比对两份</button></nav>
+  <nav class="modes" id="modes"><button class="on" data-m="h">原链接扒贩子</button><button data-m="q">查一份</button><button data-m="c">比对两份</button><button data-m="r">登记</button></nav>
 
-  <section class="mode" id="mode-q">
+  <section class="mode" id="mode-h">
+    <p class="lead">只贴<b>你自己的原作链接</b>。它会拿你的文件指纹去全网公开索引里找：哪些网站用了一模一样的文件、标题一样，再逐个自动比对、扒痕迹。不用花钱买贩子的东西。</p>
+    <div class="side"><input class="ln" id="hUrl" type="url" placeholder="https://你的小手机链接" autocomplete="off" autocapitalize="off" spellcheck="false"></div>
+    <button id="goH" class="go">开始扒</button>
+    <div class="prog hide"><div class="bar"><i></i></div><p></p></div>
+    <section id="outH" class="out hide"></section>
+  </section>
+
+  <section class="mode hide" id="mode-q">
     <p class="lead">把贩子卖的那份放进来：他的网站链接、整包文件，或者从他那里复制的一段文字。自动认出是谁的原作、搬了多少，再把他藏在文件里的账号、统计 ID、服务器、电脑用户名等痕迹扒出来。已登记原作 <b id="regCount">…</b> 份。</p>
     <div class="side" id="sideQ" data-nm="贩子卖的那份">
       <div class="tag"><span class="no">?</span>贩子卖的那份</div>
@@ -120,6 +128,6 @@
     <p><a href="https://github.com/pluie733/xsj-suyuan" target="_blank" rel="noopener">GitHub 源码</a></p>
   </footer>
 </main>
-<script src="app.js?v=3"></script>
+<script src="app.js?v=4"></script>
 </body>
 </html>
