@@ -390,27 +390,27 @@ function colors(files) {
 // ID 线索：QQ、微信、小红书、抖音、B站、微博、闲鱼、邮箱、作者名
 const ID_RULES = [
   ['QQ', /(?:QQ|qq|扣扣|企鹅|q号|Q号|群号|QQ群|q群)\s*(?:号|群)?\s*[:：=\s]?\s*([1-9]\d{4,10})/g],
-  ['微信', /(?:微信|wx|WX|vx|VX|V信|薇信|weixin)\s*(?:号)?\s*[:：=\s]\s*([a-zA-Z][\w-]{5,19})/g],
-  ['小红书', /(?:小红书|红薯|xhs|XHS)\s*(?:号|id|ID)?\s*[:：=\s]\s*([\w.-]{5,20})/g],
+  ['微信', /(?:微信|V信|薇信|(?<![\\w.$])(?:wx|WX|vx|VX|weixin))\s*(?:号)?\s*[:：=\s]\s*([a-zA-Z][\w-]{5,19})/g],
+  ['小红书', /(?:小红书|红薯|(?<![\\w.$])(?:xhs|XHS))\s*(?:号|id|ID)\s*[:：=]\s*([\w-]{5,20})|(?:小红书|红薯)\s*[:：]\s*([\w-]{5,20})/g],
   ['小红书', /xiaohongshu\.com\/user\/profile\/([0-9a-f]{24})/g],
-  ['抖音', /(?:抖音|dy|DY)\s*(?:号|id|ID)?\s*[:：=\s]\s*([\w.-]{4,20})/g],
+  ['抖音', /(?:抖音|(?<![\\w.$])(?:dy|DY))\s*(?:号|id|ID)\s*[:：=]\s*([\w-]{4,20})|抖音\s*[:：]\s*([\w-]{4,20})/g],
   ['B站', /(?:B站|b站|bilibili|哔哩哔哩)\s*(?:UID|uid|号)?\s*[:：=\s]\s*(\d{3,12})/g],
   ['B站', /space\.bilibili\.com\/(\d{3,12})/g],
   ['微博', /weibo\.com\/(?:u\/)?(\w{4,20})/g],
   ['闲鱼', /(?:闲鱼|咸鱼)\s*(?:号|id|ID|店铺|昵称)?\s*[:：=\s]\s*([^\s<>"'，。,]{2,20})/g],
-  ['淘宝', /(?:淘宝|tb)\s*(?:店|店铺|号|id)\s*[:：=\s]\s*([^\s<>"'，。,]{2,20})/g],
-  ['邮箱', /([\w.+-]{2,40}@[\w-]+\.[\w.]{2,10})/g],
-  ['作者', /(?:作者|原作者|制作|制作者|署名|画师|by|BY|By)\s*[:：@]\s*([^\s<>"'`，。,；;、|]{2,20})/g],
+  ['淘宝', /(?:淘宝|(?<![\\w.$])tb)\s*(?:店|店铺|号|id)\s*[:：=\s]\s*([^\s<>"'，。,]{2,20})/g],
+  ['邮箱', /([\w.+-]{2,40}@[\w-]+(?:\.[\w-]+)*\.[a-z]{2,10})(?![\w.])/gi],
+  ['作者', /(?:作者|原作者|制作|制作者|署名|画师|(?<![\\w.$])(?:by|BY|By))\s*[:：@]\s*([^\s<>"'`，。,；;、|]{2,20})/g],
   ['作者', /(?:@author|creator["']?\s*:)\s*["']?([^\s<>"'`,，]{2,30})/g],
   ['GitHub', /github\.com\/([\w-]{2,39})(?=[/"'\s?#)]|$)/g]
 ];
-const ID_SKIP = /^(example|test|demo|null|undefined|user|admin|xxx+|123456|1234567|12345678|10000|function|return|true|false|github|pages|anonymous|unknown)$/i;
+const ID_SKIP = /^(example|test|demo|null|undefined|user|admin|xxx+|123456|1234567|12345678|10000|function|return|true|false|github|pages|anonymous|unknown|session|attachment|body|current|content|string|number|object|default)$/i;
 function findIds(files, extra) {
   const m = new Map();
   for (const f of files) {
     if (f.img) continue;
     for (const [kind, re] of ID_RULES) for (const x of f.text.matchAll(re)) {
-      const id = x[1]; if (!id || ID_SKIP.test(id) || /^(com|cn|net|png|jpg|js|css)$/i.test(id)) continue;
+      const id = x[1] || x[2]; if (!id || ID_SKIP.test(id) || /[.(){}\[\]=+*&|!?;]/.test(id) || /^[A-Za-z]{1,3}$/.test(id) || (/^(作者|GitHub)$/.test(kind) && /^[a-z]+[A-Z]\w*$/.test(id)) || /^(com|cn|net|png|jpg|js|css)$/i.test(id)) continue;
       if (kind === '邮箱' && /(example|sentry|w3\.org|noreply|schema)/i.test(id)) continue;
       const key = kind + '|' + id; if (m.has(key)) continue;
       const i = x.index; m.set(key, { kind, id, ctx: f.text.slice(Math.max(0, i - 16), i + x[0].length + 16).replace(/\s+/g, ' '), file: f.name });
@@ -441,6 +441,7 @@ const STAT_RULES = [
 const KEY_RULES = [[/\bsk-[A-Za-z0-9_-]{20,}/g, 'AI 接口密钥'], [/\bAIza[0-9A-Za-z_-]{30,}/g, 'Google 密钥'], [/\bghp_[A-Za-z0-9]{30,}/g, 'GitHub 令牌'], [/\bxox[bpa]-[A-Za-z0-9-]{20,}/g, 'Slack 令牌']];
 const COMMON_HOST = /(^|\.)(googleapis|gstatic|google|jsdelivr|unpkg|cdnjs|cloudflare|bootcdn|staticfile|baomitu|w3|w3c|schema|mozilla|apple|github|githubusercontent|openai|anthropic|deepseek|moonshot|bigmodel|dashscope|aliyuncs|volces|siliconflow|openrouter|x\.ai|groq|mistral|qq|weixin|qpic|bilibili|hdslb|music\.163|126\.net|163|kugou|kuwo|xiaohongshu|xhscdn|weibo|sinaimg|douyin|example|localhost|fonts|unsplash|picsum|placeholder|wikipedia|tailwindcss|jquery|baidu)\.?/i;
 const AI_HOST = /(openai|anthropic|deepseek|moonshot|bigmodel|dashscope|volces|siliconflow|openrouter|x\.ai|groq|mistral|gemini|generativelanguage)/i;
+const LIB_OWNER = /^(settings|orgs|login|features|apps|marketplace|sponsors|topics|search|about|pricing|new|notifications|issues|pulls|explore|site|contact|security|enterprise|stuk|nodeca|jedwatson|natescarlet|twbs|jquery|vuejs|facebook|mrdoob|highlightjs|katex|mozilla|google|googlechrome|microsoft|npm|nodejs|sindresorhus|lodash|axios|chartjs|d3|mathjax|markedjs|cure53|developit|preactjs|sveltejs|tailwindlabs|fortawesome|feathericons|lucide-icons|tabler|iconify|webpack|vitejs|babel|rollup|evanw|zloirock|mholt|eligrey|niklasvh|bubkoo|ffmpegwasm|xenova|huggingface|openai|anthropics|vercel|cloudflare|github|whatwg|w3c|unicode-org|emscripten-core|pmndrs|greensock|juliangarnier|ai|user|username|your-?name|example|sully-n|bifang)$/i;
 const maskKey = k => k.slice(0, 6) + '…' + k.slice(-4);
 function exifInfo(buf) {
   const u = new Uint8Array(buf); const out = {}; if (u[0] !== 0xFF || u[1] !== 0xD8) return out;
@@ -480,7 +481,7 @@ function traces(side, other) {
       continue;
     }
     const t = f.text;
-    for (const [re, kind] of HOST_RULES) for (const m of t.matchAll(re)) { const v = m.slice(1).filter(Boolean).join('/'); if (!/^(www|cdn|api|raw|gist|user|username|example|your-?name|xxx)$/i.test(m[1])) add(kind, v, '', f.name); }
+    for (const [re, kind] of HOST_RULES) for (const m of t.matchAll(re)) { const v = m.slice(1).filter(Boolean).join('/'); if (!/^(www|cdn|api|raw|gist|user|username|example|your-?name|xxx)$/i.test(m[1]) && !LIB_OWNER.test(m[1]) && !(other && oText.includes(v))) add(kind, v, '', f.name); }
     for (const [re, kind] of STAT_RULES) for (const m of t.matchAll(re)) { const v = m.slice(1).filter(Boolean)[0]; if (v) add(kind, v, '同一个统计 ID 说明这些网站属于同一个人', f.name); }
     for (const [re, kind] of KEY_RULES) for (const m of t.matchAll(re)) add(kind, maskKey(m[0]), '已打码；能看出这份是谁的接口在付钱', f.name);
     for (const m of t.matchAll(/(?:[A-Za-z]:\\\\?(?:Users|Documents and Settings)\\\\?|\/Users\/|\/home\/)([^\\/\s"'<>]{2,30})/g)) if (!/^(runner|user|admin|public|shared|default|guest|ubuntu|node|root|vsts)$/i.test(m[1])) add('电脑用户名', m[1], m[0].slice(0, 60), f.name);
@@ -798,6 +799,44 @@ $('#goR').onclick = async () => {
 };
 renderMy();
 fetch('/api/stats').then(r => r.json()).then(s => { if (s.registered != null) $('#regCount').textContent = s.registered; }).catch(() => {});
+
+
+/* ---------------- 原链接扒贩子 ---------------- */
+$('#goH').onclick = async () => {
+  const box = $('#mode-h'), go = $('#goH'), out = $('#outH'); go.disabled = true; out.classList.add('hide'); const tick = progress(box);
+  try {
+    let u = $('#hUrl').value.trim(); if (!u) throw new Error('请贴你的原作链接'); if (!/^https?:\/\//i.test(u)) u = 'https://' + u;
+    tick('读取原作，算出它的文件指纹', .08);
+    const H = await fetch('/api/hunt?u=' + encodeURIComponent(u)).then(x => x.json()); if (H.error) throw new Error(H.error);
+    const cands = H.candidates.filter(c => c.url);
+    let h = `<div class="verdict"><div class="k" style="font-size:11px;color:var(--mute);letter-spacing:2px">全网找到</div><div class="lv ${cands.length ? 'red' : ''}">${cands.length ? cands.length + ' 个疑似副本' : '暂时没找到副本'}</div><div class="ds">${cands.length ? '这些网站用了和你一模一样的文件，或者标题一样。下面逐个自动比对和扒痕迹。' : '公开索引里还没有别的网站用你的文件。贩子的链接被人打开、被收录以后才找得到，过几天可以再查一次。'}</div></div><div id="hList"></div>`;
+    out.innerHTML = h; out.classList.remove('hide');
+    if (!cands.length) { tick('完成', 1); return; }
+    tick('读取原作内容', .15);
+    const A = { ...(await crawl(H.origin, t => tick('读取原作：' + t))), src: H.origin }; await enrich(A);
+    const list = $('#hList'); const check = cands.slice(0, 8);
+    for (let i = 0; i < check.length; i++) {
+      const c = check[i]; tick(`扒第 ${i + 1} / ${check.length} 个：${c.host}`, .2 + .75 * i / check.length);
+      const card = document.createElement('div'); card.className = 'blk'; card.innerHTML = `<h3>${esc(c.host)} <small>${esc(c.why.join(' · '))}</small></h3><p class="note">正在扒…</p>`; list.appendChild(card);
+      try {
+        const B = { ...(await crawl(c.url, () => {})), src: c.url };
+        if (!B.files.length) throw new Error('打不开或者需要登录');
+        const r = await analyse(A, B, () => {}); const v0 = judge(r); const sc = v0.score; const v = { score: sc, cls: sc >= 35 ? 'red' : '', level: sc >= 70 ? '高度相似' : sc >= 35 ? '明显相似' : sc >= 15 ? '部分相似' : '不像同一份', reasons: sc >= 35 ? v0.reasons : [] };
+        if (v.score < 15) { card.innerHTML = `<h3>${esc(c.host)} <small>${esc(c.why.join(' · '))}</small></h3><p class="note">${esc(v.level)} · ${v.score}，只是${c.strong ? '用了同一份公共文件' : '标题一样'}，内容对不上，跳过。<a href="${esc(c.url)}" target="_blank" rel="noopener">${esc(c.host)}</a></p>`; card.classList.add('weak'); continue; }
+        const T = r.trB || []; const ids = r.idsB.filter(x => x.onlyB);
+        card.innerHTML = `<h3>${esc(c.host)} <small>${esc(c.why.join(' · '))}</small></h3>
+          <p><span class="chip ${v.cls === 'red' ? 'r' : ''}">${esc(v.level)} · ${v.score}</span> ${v.reasons.map(x => `<span class="chip">${esc(x)}</span>`).join(' ')}</p>
+          <p class="note" style="word-break:break-all"><a href="${esc(c.url)}" target="_blank" rel="noopener">${esc(c.url)}</a>${c.last ? ' · 最近一次被收录 ' + new Date(c.last).toLocaleDateString('zh-CN') : ''}</p>
+          ${T.length ? `<ul class="lst">${T.slice(0, 12).map(x => `<li><em>${esc(x.kind)}</em> · <b style="font-weight:600">${esc(x.val)}</b>${x.ctx ? `<br><small>${esc(x.ctx)}</small>` : ''}</li>`).join('')}</ul>` : ''}
+          ${ids.length ? `<ul class="lst">${ids.slice(0, 10).map(x => `<li><em>${esc(x.kind)}</em> · <b style="font-weight:600">${esc(x.id)}</b> <span class="chip r" style="font-size:10px;padding:0 6px">原作没有</span><br><small>…${esc(x.ctx)}…</small></li>`).join('')}</ul>` : ''}
+          ${!T.length && !ids.length ? '<p class="note">没扒到额外线索。网站本身的域名就可以拿去向托管平台举报。</p>' : ''}`;
+      } catch (e) { card.innerHTML = `<h3>${esc(c.host)} <small>${esc(c.why.join(' · '))}</small></h3><p class="note">${esc(e.message)} · <a href="${esc(c.url)}" target="_blank" rel="noopener">${esc(c.url)}</a></p>`; }
+    }
+    [...list.querySelectorAll('.blk.weak')].forEach(x => list.appendChild(x));
+    if (cands.length > check.length) { const more = document.createElement('div'); more.className = 'blk'; more.innerHTML = `<h3>还有 ${cands.length - check.length} 个</h3><ul class="lst">${cands.slice(check.length).map(c => `<li><a href="${esc(c.url)}" target="_blank" rel="noopener">${esc(c.host)}</a> <small>${esc(c.why.join(' · '))}</small></li>`).join('')}</ul>`; list.appendChild(more); }
+    tick('完成', 1);
+  } catch (e) { tick('出错了：' + e.message, 0); } finally { go.disabled = false; }
+};
 
 window.__suyuan = { tokenize, codeCompare, phrases, markers, saleSignals, judge, unzip, pngCard, expandJSON, proseCompare, findIds };
 })();
