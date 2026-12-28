@@ -9,7 +9,7 @@ const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 const LIMIT = { files: 120, bytes: 40 * 1024 * 1024, tokens: 1500000 };
-const TEXT_EXT = /\.(html?|m?js|css|json|txt|md|svg|webmanifest)$/i;
+const TEXT_EXT = /\.(html?|m?js|css|less|scss|json|txt|md|svg|webmanifest|yaml|yml)$/i;
 const IMG_EXT = /\.(png|jpe?g|webp|gif|avif|bmp|ico)$/i;
 // 常见公共库：两边都用同一个库不算搬运
 const LIB_RE = /(jquery|vue(\.global|\.runtime)?(\.prod)?(\.min)?\.js|react(-dom)?(\.production)?|lodash|three(\.module)?(\.min)?\.js|chart(\.umd)?(\.min)?\.js|swiper|howler|peerjs|jszip|marked|katex|highlight|dayjs|moment|axios|gsap|anime(\.min)?\.js|tailwind|bootstrap|font-?awesome|html2canvas|qrcode|crypto-js|localforage|dexie|pako|sortable|hammer|animate\.css|normalize\.css|leaflet|echarts|socket\.io|firebase|supabase)/i;
@@ -69,7 +69,8 @@ async function readLocal(list, tick) {
   for (const f of list) {
     tick('读取 ' + f.name);
     const buf = await f.arrayBuffer();
-    if (/\.zip$/i.test(f.name)) { for (const z of await unzip(buf)) push(z.name, z.buf); }
+    if (/\.zip$/i.test(f.name)) { for (const z of await unzip(buf)) { if (/\.docx$/i.test(z.name)) files.push({ name: z.name, text: await docxText(z.buf), prose: true }); else push(z.name, z.buf); } }
+    else if (/\.docx$/i.test(f.name)) files.push({ name: f.name, text: await docxText(buf), prose: true });
     else push(f.name, buf);
   }
   function push(name, buf) {
@@ -228,31 +229,223 @@ async function imgInfo(f) {
 }
 const ham = (a, b) => { let n = 0; for (let i = 0; i < 64; i++) n += a[i] !== b[i]; return n; };
 
+
+/* ---------------- 世界书 / 人设 / 美化 / 文字 ---------------- */
+function b64buf(s) { const bin = atob(s.replace(/\s+/g, '')); const u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); return u.buffer; }
+function utf8b64(s) { try { return new TextDecoder().decode(new Uint8Array(b64buf(s))); } catch { return ''; } }
+// PNG 角色卡：tEXt / iTXt 里的 chara、ccv3
+function pngCard(buf) {
+  const u = new Uint8Array(buf); if (u.length < 16 || u[0] !== 0x89 || u[1] !== 0x50) return null;
+  const v = new DataView(buf); let p = 8; let found = null;
+  while (p + 8 < u.length) {
+    const len = v.getUint32(p); const type = String.fromCharCode(u[p + 4], u[p + 5], u[p + 6], u[p + 7]);
+    if (type === 'tEXt' || type === 'iTXt') {
+      const d = u.subarray(p + 8, p + 8 + len); const z = d.indexOf(0); const key = new TextDecoder('latin1').decode(d.subarray(0, z));
+      if (/^(chara|ccv3)$/i.test(key)) {
+        let txt;
+        if (type === 'tEXt') txt = new TextDecoder('latin1').decode(d.subarray(z + 1));
+        else { let q = z + 3; q = d.indexOf(0, q) + 1; q = d.indexOf(0, q) + 1; txt = new TextDecoder().decode(d.subarray(q)); }
+        const js = utf8b64(txt.trim()); if (js) { found = js; if (/ccv3/i.test(key)) break; }
+      }
+    }
+    if (type === 'IEND') break; p += 12 + len;
+  }
+  return found;
+}
+const CHAR_FIELDS = { name: '名字', description: '描述', personality: '性格', scenario: '场景', first_mes: '开场白', mes_example: '对话示例', system_prompt: '系统提示词', post_history_instructions: '后置指令', alternate_greetings: '备选开场白', creator_notes: '作者备注', tags: '标签' };
+// 把 JSON 拆成：文字、世界书条目、人设字段、内嵌图片
+function expandJSON(f, out) {
+  let j; try { j = JSON.parse(f.text); } catch { return; }
+  const prose = []; let imgs = 0;
+  const walk = (x, k, depth) => {
+    if (depth > 40) return;
+    if (typeof x === 'string') {
+      const m = x.match(/^data:image\/(png|jpe?g|webp|gif);base64,(.+)$/s);
+      if (m && imgs < 60) { try { out.extraImgs.push({ name: f.name + ' › ' + (k || '图片') + ' #' + (++imgs), buf: b64buf(m[2]), img: true }); } catch {} return; }
+      if (x.length >= 4 && /[\u3400-\u9fff]|[a-z]{3,}\s[a-z]{3,}/i.test(x) && !/^https?:\/\//.test(x)) prose.push(x);
+      return;
+    }
+    if (Array.isArray(x)) { x.forEach((y, i) => walk(y, k, depth + 1)); return; }
+    if (x && typeof x === 'object') {
+      // 世界书条目
+      const keys = x.key || x.keys || x.keywords || x.primary_keys;
+      const content = x.content ?? x.entry ?? x.text;
+      if (keys !== undefined && typeof content === 'string') {
+        out.entries.push({ id: String(x.uid ?? x.id ?? x.displayIndex ?? out.entries.length), name: x.comment || x.name || x.title || '', keys: (Array.isArray(keys) ? keys : String(keys).split(/[,，、]/)).map(s => String(s).trim()).filter(Boolean), content, file: f.name });
+      }
+      // 人设卡
+      const c = x.data && typeof x.data === 'object' && (x.data.first_mes !== undefined || x.data.description !== undefined) ? x.data : x;
+      if (c === x && (x.first_mes !== undefined || (x.description !== undefined && (x.personality !== undefined || x.scenario !== undefined)))) {
+        for (const fk in CHAR_FIELDS) if (c[fk] !== undefined && c[fk] !== '') { const v = Array.isArray(c[fk]) ? c[fk].join('\n') : String(c[fk]); if (!out.fields[fk]) out.fields[fk] = v; }
+        if (c.creator) out.ids.push({ kind: '角色卡作者', id: String(c.creator), ctx: 'creator: ' + c.creator, file: f.name });
+      }
+      for (const kk in x) walk(x[kk], kk, depth + 1);
+    }
+  };
+  walk(j, '', 0);
+  if (prose.length) out.extraText.push({ name: f.name + ' › 文字', text: prose.join('\n'), prose: true });
+}
+function docxText(buf) { return unzip(buf).then(zs => { const d = zs.find(z => z.name === 'word/document.xml'); if (!d) return ''; return dec(d.buf).replace(/<\/w:p>/g, '\n').replace(/<[^>]+>/g, '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&').replace(/&quot;/g, '"'); }); }
+
+async function enrich(side) {
+  const out = { entries: [], fields: {}, ids: [], extraText: [], extraImgs: [] };
+  for (const f of side.files) {
+    if (f.img && /png/i.test(f.name.split('?')[0].split('.').pop() || 'png')) {
+      const js = pngCard(f.buf); if (js) { const jf = { name: f.name + ' › 角色卡', text: js }; out.extraText.push(jf); expandJSON(jf, out); }
+    } else if (!f.img && (/\.json$/i.test(f.name) || /^\s*[\[{]/.test(f.text) && /\.(txt|md)$/i.test(f.name))) expandJSON(f, out);
+  }
+  side.files.push(...out.extraText, ...out.extraImgs);
+  side.entries = out.entries; side.fields = out.fields; side.ids0 = out.ids;
+  const kinds = new Set();
+  if (side.files.some(f => !f.img && /\.(html?|m?js)$/i.test(f.name.split('?')[0]) || /^https?:/.test(f.name) && !f.img && !/\.(css|json|txt|md)(\?|$)/i.test(f.name))) kinds.add('小手机');
+  if (out.entries.length) kinds.add('世界书');
+  if (Object.keys(out.fields).length) kinds.add('人设卡');
+  if (side.files.some(f => !f.img && /\.css$/i.test(f.name)) || (colors(side.files).size >= 8 && !kinds.has('小手机'))) kinds.add('美化');
+  if (side.files.some(f => f.prose || /\.(txt|md|docx)$/i.test(f.name)) && !kinds.size) kinds.add('文字');
+  if (!kinds.size && side.files.every(f => f.img)) kinds.add('图片');
+  side.kinds = [...kinds];
+}
+
+// 文字：去掉标点空格后按字切片，能认出洗稿
+const clean = t => t.replace(/[^\u3400-\u9fffA-Za-z0-9]/g, '').toLowerCase();
+function proseText(files) {
+  const parts = [];
+  for (const f of files) {
+    if (f.img) continue;
+    if (f.prose || /\.(txt|md|docx)$/i.test(f.name) || /›/.test(f.name)) parts.push(f.text);
+    else for (const m of f.text.matchAll(/[\u3400-\u9fff][^<>{}\n"'`]{5,}/g)) if ((m[0].match(/[\u3400-\u9fff]/g) || []).length >= 6) parts.push(m[0]);
+  }
+  return parts.join('\n');
+}
+function grams(s, n) { const g = new Set(); for (let i = 0; i + n <= s.length; i++) g.add(s.slice(i, i + n)); return g; }
+function contain(a, b) { if (!a.size) return 0; let h = 0; for (const x of a) if (b.has(x)) h++; return h / a.size; }
+function paras(t) {
+  const out = [];
+  for (const line of t.split(/\n+/)) {
+    const L = line.trim(); if (clean(L).length < 12) continue;
+    if (L.length <= 220) out.push(L); else for (const s of L.match(/[^。！？!?；;]+[。！？!?；;]?/g) || [L]) if (clean(s).length >= 12) out.push(s.trim());
+  }
+  return out.slice(0, 4000);
+}
+function proseCompare(tA, tB) {
+  const cA = clean(tA), cB = clean(tB);
+  const g8A = grams(cA, 8), g8B = grams(cB, 8);
+  const exact = contain(g8A, g8B), ofB = contain(g8B, g8A);
+  const g4A = grams(cA, 4), g4B = grams(cB, 4);
+  const loose = contain(g4A, g4B), looseB = contain(g4B, g4A);
+  // 段落对段落
+  const pA = paras(tA), pB = paras(tB); const idx = new Map();
+  const szB = pB.map(p => grams(clean(p), 3).size);
+  pB.forEach((p, j) => { for (const g of grams(clean(p), 3)) { let a = idx.get(g); if (!a) idx.set(g, a = []); if (a.length < 80) a.push(j); } });
+  const pairs = [];
+  for (const p of pA) {
+    const ga = grams(clean(p), 3); if (ga.size < 6) continue; const cnt = new Map();
+    for (const g of ga) for (const j of idx.get(g) || []) cnt.set(j, (cnt.get(j) || 0) + 1);
+    let best = -1, bs = 0; for (const [j, c] of cnt) { if (szB[j] < 6) continue; const sc = c / Math.min(ga.size, szB[j]); if (sc > bs) { bs = sc; best = j; } }
+    if (best < 0) continue; const s = bs;
+    if (s >= .45) pairs.push({ a: p, b: pB[best], s, same: clean(p) === clean(pB[best]) });
+  }
+  return { len: cA.length, lenB: cB.length, exact, ofB, loose, looseB, pairs: pairs.sort((x, y) => (x.same - y.same) || (y.a.length * y.s - x.a.length * x.s)), rewritten: pairs.filter(x => !x.same).length, same: pairs.filter(x => x.same).length, paraA: pA.length };
+}
+function entryCompare(EA, EB) {
+  const gB = EB.map(e => grams(clean(e.content), 3)); const res = [];
+  for (const a of EA) {
+    const ga = grams(clean(a.content), 3); let best = null;
+    EB.forEach((b, j) => { const s = contain(ga, gB[j]); const kk = a.keys.filter(k => b.keys.includes(k)).length; const sc = s + (kk ? .15 : 0); if (!best || sc > best.sc) best = { b, s, kk, sc }; });
+    if (best && (best.s >= .35 || (best.kk && best.s >= .15))) res.push({ a, b: best.b, s: best.s, kk: best.kk });
+  }
+  return res;
+}
+function fieldCompare(FA, FB, proseB) {
+  const res = []; const gAll = grams(clean(proseB), 3);
+  for (const k in FA) {
+    if (k === 'name' || k === 'tags') continue;
+    const ga = grams(clean(FA[k]), 3); if (ga.size < 4) continue;
+    const s = Math.max(FB[k] ? contain(ga, grams(clean(FB[k]), 3)) : 0, contain(ga, gAll));
+    res.push({ k, label: CHAR_FIELDS[k], s });
+  }
+  return res.sort((a, b) => b.s - a.s);
+}
+function colors(files) {
+  const s = new Set();
+  for (const f of files) if (!f.img) for (const m of f.text.matchAll(/#(?:[0-9a-f]{6}|[0-9a-f]{3})\b|rgba?\(\s*\d+\s*,\s*\d+\s*,\s*\d+/gi)) {
+    let c = m[0].toLowerCase(); if (/^#[0-9a-f]{3}$/.test(c)) c = '#' + c.slice(1).split('').map(x => x + x).join('');
+    if (c.startsWith('rgb')) { const n = c.match(/\d+/g).map(Number); c = '#' + n.map(x => x.toString(16).padStart(2, '0')).join(''); }
+    if (!/^#(000000|ffffff)$/.test(c)) s.add(c);
+  }
+  return s;
+}
+
+// ID 线索：QQ、微信、小红书、抖音、B站、微博、闲鱼、邮箱、作者名
+const ID_RULES = [
+  ['QQ', /(?:QQ|qq|扣扣|企鹅|q号|Q号|群号|QQ群|q群)\s*(?:号|群)?\s*[:：=\s]?\s*([1-9]\d{4,10})/g],
+  ['微信', /(?:微信|wx|WX|vx|VX|V信|薇信|weixin)\s*(?:号)?\s*[:：=\s]\s*([a-zA-Z][\w-]{5,19})/g],
+  ['小红书', /(?:小红书|红薯|xhs|XHS)\s*(?:号|id|ID)?\s*[:：=\s]\s*([\w.-]{5,20})/g],
+  ['小红书', /xiaohongshu\.com\/user\/profile\/([0-9a-f]{24})/g],
+  ['抖音', /(?:抖音|dy|DY)\s*(?:号|id|ID)?\s*[:：=\s]\s*([\w.-]{4,20})/g],
+  ['B站', /(?:B站|b站|bilibili|哔哩哔哩)\s*(?:UID|uid|号)?\s*[:：=\s]\s*(\d{3,12})/g],
+  ['B站', /space\.bilibili\.com\/(\d{3,12})/g],
+  ['微博', /weibo\.com\/(?:u\/)?(\w{4,20})/g],
+  ['闲鱼', /(?:闲鱼|咸鱼)\s*(?:号|id|ID|店铺|昵称)?\s*[:：=\s]\s*([^\s<>"'，。,]{2,20})/g],
+  ['淘宝', /(?:淘宝|tb)\s*(?:店|店铺|号|id)\s*[:：=\s]\s*([^\s<>"'，。,]{2,20})/g],
+  ['邮箱', /([\w.+-]{2,40}@[\w-]+\.[\w.]{2,10})/g],
+  ['作者', /(?:作者|原作者|制作|制作者|署名|画师|by|BY|By)\s*[:：@]\s*([^\s<>"'`，。,；;、|]{2,20})/g],
+  ['作者', /(?:@author|creator["']?\s*:)\s*["']?([^\s<>"'`,，]{2,30})/g],
+  ['GitHub', /github\.com\/([\w-]{2,39})(?=[/"'\s?#)]|$)/g]
+];
+const ID_SKIP = /^(example|test|demo|null|undefined|user|admin|xxx+|123456|1234567|12345678|10000|function|return|true|false|github|pages|anonymous|unknown)$/i;
+function findIds(files, extra) {
+  const m = new Map();
+  for (const f of files) {
+    if (f.img) continue;
+    for (const [kind, re] of ID_RULES) for (const x of f.text.matchAll(re)) {
+      const id = x[1]; if (!id || ID_SKIP.test(id) || /^(com|cn|net|png|jpg|js|css)$/i.test(id)) continue;
+      if (kind === '邮箱' && /(example|sentry|w3\.org|noreply|schema)/i.test(id)) continue;
+      const key = kind + '|' + id; if (m.has(key)) continue;
+      const i = x.index; m.set(key, { kind, id, ctx: f.text.slice(Math.max(0, i - 16), i + x[0].length + 16).replace(/\s+/g, ' '), file: f.name });
+    }
+  }
+  for (const e of extra || []) { const key = e.kind + '|' + e.id; if (!m.has(key)) m.set(key, e); }
+  return [...m.values()].slice(0, 80);
+}
+
 /* ---------------- 分析 ---------------- */
 async function analyse(A, B, tick) {
+  tick('识别类型', .5);
+  await enrich(A); await enrich(B);
   const tA = A.files.filter(f => !f.img), tB = B.files.filter(f => !f.img);
   const iA = A.files.filter(f => f.img), iB = B.files.filter(f => f.img);
+  const codeA = tA.filter(f => !f.prose && !/›/.test(f.name) && !/\.(txt|md|docx)$/i.test(f.name));
+  const codeB = tB.filter(f => !f.prose && !/›/.test(f.name) && !/\.(txt|md|docx)$/i.test(f.name));
   tick('切分代码', .55);
-  for (const side of [tA, tB]) {
+  for (const side of [codeA, codeB]) {
     let budget = LIMIT.tokens; // 每一边单独计算上限
     for (const f of side) { f.tk = tokenize(f); if (f.tk.toks.length > budget) { f.tk.toks.length = f.tk.norm.length = f.tk.pos.length = Math.max(0, budget); } budget -= f.tk.toks.length; }
   }
   await idle();
-  tick('比对原样代码', .62);
-  const dict = new Map();
-  const exact = codeCompare(tA, tB, 'toks', 18, dict); await idle();
-  tick('比对改名后的结构', .7);
-  const struct = codeCompare(tA, tB, 'norm', 32, new Map()); await idle();
-  tick('比对文案和提示词', .78);
+  tick('比对原样代码', .6);
+  const exact = codeCompare(codeA, codeB, 'toks', 18, new Map()); await idle();
+  tick('比对改名后的结构', .66);
+  const struct = codeCompare(codeA, codeB, 'norm', 32, new Map()); await idle();
+  tick('比对文字（含洗稿）', .72);
+  const prose = proseCompare(proseText(tA), proseText(tB)); await idle();
   const pA = phrases(tA), pB = phrases(tB);
   const sharedP = [...pA.keys()].filter(p => pB.has(p));
-  const mA = markers(tA), mB = markers(tB);
+  tick('比对世界书和人设', .78);
+  const entries = entryCompare(A.entries, B.entries);
+  const fields = fieldCompare(A.fields, B.fields, proseText(tB));
+  const nameA = (A.fields.name || '').trim(), nameB = (B.fields.name || '').trim();
+  const mA = markers(codeA), mB = markers(codeB);
   const sharedM = [...mA.keys()].filter(k => mB.has(k));
+  const cA = colors(tA), cB = colors(tB); const sharedC = [...cA].filter(c => cB.has(c));
   const auA = authorLines(tA), auB = authorLines(tB);
   const lostAuthor = [...auA].filter(x => !auB.has(x)).slice(0, 8);
   const newAuthor = [...auB].filter(x => !auA.has(x)).slice(0, 8);
   const sA = saleSignals(tA), sB = saleSignals(tB);
   const newSale = [...sB.entries()].filter(([k]) => !sA.has(k));
+  const idsA = findIds(tA, A.ids0), idsB = findIds(tB, B.ids0);
+  const keyA = new Set(idsA.map(x => x.kind + '|' + x.id));
+  idsB.forEach(x => x.onlyB = !keyA.has(x.kind + '|' + x.id));
   tick('比对图片', .85);
   const IA = [], IB = [];
   for (const f of iA) IA.push(await imgInfo(f));
@@ -267,11 +460,15 @@ async function analyse(A, B, tick) {
     if (best && !used.has(best.a.sha)) { used.add(best.a.sha); imgPairs.push(best); }
   }
   const r = {
-    exact, struct,
-    phr: { a: pA.size, b: pB.size, shared: sharedP, rate: pA.size ? sharedP.length / pA.size : 0 },
+    kindsA: A.kinds, kindsB: B.kinds,
+    exact, struct, prose,
+    phr: { a: pA.size, shared: sharedP, rate: pA.size ? sharedP.length / pA.size : 0 },
+    entries: { a: A.entries.length, b: B.entries.length, pairs: entries, rate: A.entries.length ? entries.length / A.entries.length : 0 },
+    fields: { list: fields, nameA, nameB, hit: fields.filter(x => x.s >= .5).length },
     mark: { a: mA.size, shared: sharedM.map(k => [k, mA.get(k)]), rate: mA.size ? sharedM.length / mA.size : 0 },
+    color: { a: cA.size, shared: sharedC, rate: cA.size ? sharedC.length / cA.size : 0 },
     img: { a: IA.length, b: IB.length, pairs: imgPairs, rate: IA.length ? imgPairs.length / IA.length : 0 },
-    lostAuthor, newAuthor, newSale,
+    idsA, idsB, lostAuthor, newAuthor, newSale,
     libsA: A.libs, libsB: B.libs, nA: A.files.length, nB: B.files.length
   };
   r.verdict = judge(r);
@@ -280,60 +477,94 @@ async function analyse(A, B, tick) {
 const idle = () => new Promise(r => setTimeout(r, 0));
 
 function judge(r) {
+  const hasCode = r.exact.totA >= 1500, hasProse = r.prose.len >= 120, hasImg = r.img.a > 0, hasEnt = r.entries.a > 0, hasCol = r.color.a >= 6, hasMark = r.mark.a >= 15;
   const code = Math.max(r.exact.inB, r.struct.inB * .9);
-  const parts = [[code, .45], [r.phr.rate, .25], [r.img.rate, .15], [r.mark.rate, .15]];
-  let w = 0, s = 0; for (const [v, k] of parts) { if (v === undefined) continue; s += v * k; w += k; }
-  // 没有可比的图片时不扣分
-  if (!r.img.a) { s -= r.img.rate * .15; w -= .15; }
-  if (!r.exact.totA) { s -= code * .45; w -= .45; }
+  const text = Math.max(r.prose.exact, r.prose.loose * .85, r.phr.rate, r.prose.lenB >= 60 ? r.prose.looseB * .8 : 0);
+  const parts = [];
+  if (hasCode) parts.push([code, .4]);
+  if (hasProse) parts.push([text, hasCode ? .25 : .5]);
+  if (hasEnt) parts.push([r.entries.rate, .3]);
+  if (hasImg) parts.push([r.img.rate, hasCode || hasProse ? .15 : .6]);
+  if (hasMark) parts.push([r.mark.rate, .1]);
+  if (hasCol) parts.push([r.color.rate, hasCode ? .05 : .2]);
+  let w = 0, s = 0; for (const [v, k] of parts) { s += v * k; w += k; }
   const score = Math.round(100 * (w ? s / w : 0));
-  const extraB = 1 - r.exact.ofB; // 疑似版本里不来自原作的代码占比
-  const reasons = [];
-  let level, cls = 'red', desc;
-  if ((r.exact.inB >= .85 && extraB < .2) || (score >= 85 && r.exact.inB >= .7)) {
-    level = '二传'; desc = '原作的代码几乎原样出现在疑似版本里，改动很少。';
-  } else if (score >= 35 || r.exact.inB >= .3 || r.struct.inB >= .45 || r.img.pairs.length >= 5 || r.phr.shared.length >= 20) {
-    level = '二改'; desc = '疑似版本大量沿用了原作的代码、文案或图片，并做了修改。';
-  } else if (score >= 15 || r.exact.inB >= .1 || r.img.pairs.length >= 2) {
-    level = '部分借用'; cls = ''; desc = '有一部分内容和原作相同，需要看下面的具体片段再判断。';
-  } else { level = '未见明显搬运'; cls = ''; desc = '两边的代码、文案和图片重合很少。'; }
-  const sale = r.newSale.length >= 1 && (level === '二传' || level === '二改');
+  const reasons = []; let level, cls = 'red', desc;
+  const nearCopyCode = hasCode && r.exact.inB >= .85 && r.exact.ofB >= .8;
+  const nearCopyText = !hasCode && hasProse && r.prose.exact >= .85 && r.prose.ofB >= .75;
+  const nearCopyImg = !hasCode && !hasProse && hasImg && r.img.rate >= .9 && r.img.pairs.filter(p => p.same).length / Math.max(1, r.img.b) >= .8;
+  if (nearCopyCode || nearCopyText || nearCopyImg || (score >= 88 && (code >= .7 || text >= .8))) {
+    level = '二传'; desc = '原作几乎原样出现在疑似版本里，改动很少。';
+  } else if (score >= 35 || r.exact.inB >= .3 || r.struct.inB >= .45 || r.prose.loose >= .45 || (r.prose.lenB >= 60 && r.prose.looseB >= .6) || r.prose.rewritten >= 8 || r.entries.pairs.length >= 3 || r.fields.hit >= 2 || r.img.pairs.length >= 5 || r.phr.shared.length >= 20) {
+    level = '二改'; desc = '疑似版本大量沿用了原作的内容，并做了修改或洗稿。';
+  } else if (score >= 15 || r.exact.inB >= .1 || r.prose.rewritten >= 2 || (r.prose.lenB >= 40 && r.prose.looseB >= .35) || r.entries.pairs.length >= 1 || r.img.pairs.length >= 2) {
+    level = '部分借用'; cls = ''; desc = '有一部分内容和原作相同或相近，需要看下面的具体片段再判断。';
+  } else { level = '未见明显搬运'; cls = ''; desc = '两边重合很少。'; }
+  const bad = level === '二传' || level === '二改';
+  const sale = bad && r.newSale.length >= 1;
   if (sale) reasons.push('疑似二贩');
-  if (r.lostAuthor.length && (level === '二传' || level === '二改')) reasons.push('原作者署名被删');
-  if (r.newAuthor.length && (level === '二传' || level === '二改')) reasons.push('出现新的署名');
-  if (r.exact.inB < .3 && r.struct.inB >= .45) reasons.push('改过名字的结构搬运');
-  return { level, cls, desc, score, sale, reasons };
+  if (bad && r.prose.rewritten >= 3) reasons.push('有洗稿改写');
+  if (bad && r.lostAuthor.length && !(r.kindsB.length === 1 && r.kindsB[0] === '文字')) reasons.push('原作者署名被删');
+  if (bad && r.newAuthor.length) reasons.push('出现新的署名');
+  if (bad && r.fields.nameA && r.fields.nameB && r.fields.nameA !== r.fields.nameB) reasons.push('角色改了名');
+  if (bad && hasCode && r.exact.inB < .3 && r.struct.inB >= .45) reasons.push('改过名字的结构搬运');
+  if (bad && r.idsB.some(x => x.onlyB)) reasons.push('B 里有新的账号 ID');
+  return { level, cls, desc, score, sale, reasons, hasCode, hasProse, hasImg, hasEnt, hasCol };
 }
 
 /* ---------------- 界面 ---------------- */
 const pct = v => Math.round(v * 100);
 function meter(k, v, note) { return `<div class="mt"><div class="k">${k}</div><div class="v">${pct(v)}<small>%</small></div><div class="t"><i style="width:${pct(v)}%"></i></div>${note ? `<div class="k" style="margin-top:4px">${note}</div>` : ''}</div>`; }
+const cut = (t, n) => t.length > n ? t.slice(0, n) + '…' : t;
 function render(r, srcA, srcB) {
   const v = r.verdict;
-  const snips = r.exact.regions.filter(x => x.n >= 30).slice(0, 6);
+  const ms = [];
+  if (v.hasCode) { ms.push(meter('代码原样', r.exact.inB, '原作有这么多被原样搬过去')); ms.push(meter('改名后的结构', r.struct.inB, '抹掉名字只看骨架')); }
+  if (v.hasProse) { ms.push(meter('文字原样', r.prose.exact, `${r.prose.same} 段一字不差`)); ms.push(meter('文字相近（含洗稿）', r.prose.loose, `${r.prose.rewritten} 段改写过`)); }
+  if (v.hasEnt) ms.push(meter('世界书条目', r.entries.rate, `${r.entries.pairs.length} / ${r.entries.a} 条被沿用`));
+  if (r.fields.list.length) ms.push(meter('人设字段', r.fields.list.length ? r.fields.hit / r.fields.list.length : 0, `${r.fields.hit} / ${r.fields.list.length} 项相同或相近`));
+  if (v.hasImg) ms.push(meter('图片', r.img.rate, `${r.img.pairs.length} / ${r.img.a} 张相同或相似`));
+  if (v.hasCol) ms.push(meter('配色', r.color.rate, `${r.color.shared.length} / ${r.color.a} 种颜色相同`));
+  if (ms.length % 2) ms.push(meter('文案 / 提示词', r.phr.rate, `${r.phr.shared.length} / ${r.phr.a} 句相同`));
+  const kinds = [...new Set([...r.kindsA, ...r.kindsB])].join(' · ') || '文件';
   let h = `<div class="verdict"><div class="score"><b>${v.score}</b><span>相似度指数</span></div>
-    <div class="k" style="font-size:11px;color:var(--mute);letter-spacing:2px">结论</div>
+    <div class="k" style="font-size:11px;color:var(--mute);letter-spacing:2px">结论 · ${esc(kinds)}</div>
     <div class="lv ${v.cls}">${esc(v.level)}${v.sale ? ' · 疑似二贩' : ''}</div><div class="ds">${esc(v.desc)}</div>
     ${v.reasons.length ? `<div class="chips">${v.reasons.map(x => `<span class="chip r">${esc(x)}</span>`).join('')}</div>` : ''}
-    <div class="meters">
-      ${meter('代码原样', r.exact.inB, `原作有这么多被原样搬过去`)}
-      ${meter('改名后的结构', r.struct.inB, '抹掉名字只看骨架')}
-      ${meter('文案 / 提示词', r.phr.rate, `${r.phr.shared.length} / ${r.phr.a} 句相同`)}
-      ${meter('图片', r.img.rate, `${r.img.pairs.length} / ${r.img.a} 张相同或相似`)}
-    </div>
-    <div class="ds" style="margin-top:10px;font-size:11px">A 读到 ${r.nA} 个文件，B 读到 ${r.nB} 个文件 · 疑似版本里约 ${pct(1 - r.exact.ofB)}% 的代码不来自原作${r.libsA.length || r.libsB.length ? ` · 已跳过公共库 ${new Set([...r.libsA, ...r.libsB].map(x => x.split('/').pop())).size} 个` : ''}</div>
+    <div class="meters">${ms.join('')}</div>
+    <div class="ds" style="margin-top:10px;font-size:11px">A 读到 ${r.nA} 个文件，B 读到 ${r.nB} 个文件${v.hasCode ? ` · 疑似版本里约 ${pct(1 - r.exact.ofB)}% 的代码不来自原作` : ''}${r.libsA.length || r.libsB.length ? ` · 已跳过公共库 ${new Set([...r.libsA, ...r.libsB].map(x => x.split('/').pop())).size} 个` : ''}</div>
   </div>`;
+  // ID 线索
+  const idB = r.idsB, idA = r.idsA;
+  if (idA.length || idB.length) {
+    const row = x => `<li><em>${esc(x.kind)}</em> · <b style="font-weight:600">${esc(x.id)}</b>${x.onlyB ? ' <span class="chip r" style="font-size:10px;padding:0 6px">只在 B</span>' : ''}<br><small>…${esc(x.ctx)}… · ${esc(short(x.file))}</small></li>`;
+    h += `<div class="blk"><h3>ID 线索 <small>两边出现的账号</small></h3>`;
+    if (idB.length) h += `<div class="k" style="font-size:11px;color:var(--mute);margin:4px 0">疑似版本 B</div><ul class="lst">${[...idB].sort((a, b) => b.onlyB - a.onlyB).slice(0, 30).map(row).join('')}</ul>`;
+    if (idA.length) h += `<div class="k" style="font-size:11px;color:var(--mute);margin:10px 0 4px">原作 A</div><ul class="lst">${idA.slice(0, 20).map(row).join('')}</ul>`;
+    h += `<p class="note">ID 是从文件里的文字找出来的，只说明这个号码或名字出现在作品里，不能证明就是这个人做的。</p></div>`;
+  }
   if (r.newSale.length) h += `<div class="blk"><h3>二贩迹象 <small>B 里新出现、A 里没有</small></h3><ul class="lst">${r.newSale.map(([k, a]) => `<li><em>${esc(k)}</em> · ${a.map(x => `…${esc(x.ctx)}… <small>${esc(short(x.file))}</small>`).join('<br>')}</li>`).join('')}</ul></div>`;
   if ((r.lostAuthor.length || r.newAuthor.length) && /二传|二改/.test(v.level)) h += `<div class="blk"><h3>署名 <small>作者信息的变化</small></h3><ul class="lst">${r.lostAuthor.map(x => `<li><em>B 里不见了</em> · ${esc(x)}</li>`).join('')}${r.newAuthor.map(x => `<li><em>B 里新出现</em> · ${esc(x)}</li>`).join('')}</ul></div>`;
-  if (snips.length) h += `<div class="blk"><h3>原样搬运的代码 <small>最长的 ${snips.length} 段</small></h3>${snips.map(s => { const t = s.src.slice(s.a, s.b); return `<div class="snip"><div class="fn">${esc(short(s.file))} · ${s.n} 个记号 · ${t.length} 字符</div><pre>${esc(t.length > 1400 ? t.slice(0, 1400) + '\n…（后面还有 ' + (t.length - 1400) + ' 字符相同）' : t)}</pre></div>`; }).join('')}</div>`;
-  if (r.phr.shared.length) { const top = [...r.phr.shared].sort((a, b) => b.length - a.length).slice(0, 30); h += `<div class="blk"><h3>相同的文案 / 提示词 <small>${r.phr.shared.length} 句，按长度列前 ${top.length}</small></h3><ul class="lst">${top.map(x => `<li>${esc(x.length > 160 ? x.slice(0, 160) + '…' : x)}</li>`).join('')}</ul></div>`; }
+  if (r.fields.list.length) h += `<div class="blk"><h3>人设对比 <small>${r.fields.nameA ? esc(r.fields.nameA) : 'A'} → ${r.fields.nameB ? esc(r.fields.nameB) : 'B'}</small></h3><ul class="lst">${r.fields.list.map(x => `<li>${esc(x.label)} <span style="float:right;${x.s >= .5 ? 'color:var(--red)' : 'color:var(--mute)'}">${pct(x.s)}%</span></li>`).join('')}</ul></div>`;
+  if (r.entries.pairs.length) h += `<div class="blk"><h3>沿用的世界书条目 <small>${r.entries.pairs.length} / ${r.entries.a} 条</small></h3>${r.entries.pairs.slice(0, 20).map(p => `<div class="snip"><div class="fn">A #${esc(p.a.id)} ${esc(p.a.name || p.a.keys.slice(0, 4).join('、'))} → B #${esc(p.b.id)} ${esc(p.b.name || p.b.keys.slice(0, 4).join('、'))} · 相近 ${pct(p.s)}%${p.kk ? ` · 关键词相同 ${p.kk} 个` : ''}</div><pre>A：${esc(cut(p.a.content, 220))}\n\nB：${esc(cut(p.b.content, 220))}</pre></div>`).join('')}</div>`;
+  const rew = r.prose.pairs.filter(p => !p.same).slice(0, 12);
+  if (rew.length) h += `<div class="blk"><h3>改写过的段落（洗稿） <small>${r.prose.rewritten} 段，列前 ${rew.length}</small></h3>${rew.map(p => `<div class="snip"><div class="fn">相近 ${pct(p.s)}%</div><pre>A：${esc(cut(p.a, 260))}\n\nB：${esc(cut(p.b, 260))}</pre></div>`).join('')}</div>`;
+  const snips = v.hasCode ? r.exact.regions.filter(x => x.n >= 30).slice(0, 6) : [];
+  if (snips.length && /二传|二改|部分/.test(v.level)) h += `<div class="blk"><h3>原样搬运的代码 <small>最长的 ${snips.length} 段</small></h3>${snips.map(s => { const t = s.src.slice(s.a, s.b); return `<div class="snip"><div class="fn">${esc(short(s.file))} · ${s.n} 个记号 · ${t.length} 字符</div><pre>${esc(t.length > 1400 ? t.slice(0, 1400) + '\n…（后面还有 ' + (t.length - 1400) + ' 字符相同）' : t)}</pre></div>`; }).join('')}</div>`;
+  const same = r.prose.pairs.filter(p => p.same);
+  const sharedTxt = same.length ? same.map(p => p.a) : r.phr.shared;
+  if (sharedTxt.length) { const top = [...sharedTxt].sort((a, b) => b.length - a.length).slice(0, 30); h += `<div class="blk"><h3>一字不差的文字 <small>${sharedTxt.length} 句/段，按长度列前 ${top.length}</small></h3><ul class="lst">${top.map(x => `<li>${esc(cut(x, 160))}</li>`).join('')}</ul></div>`; }
   if (r.img.pairs.length) h += `<div class="blk"><h3>相同或相似的图片 <small>左 A · 右 B</small></h3><div class="imgs">${r.img.pairs.slice(0, 24).map(p => `<div class="ip"><div class="two"><img src="${p.a.thumb || ''}" alt=""><img src="${p.b.thumb || ''}" alt=""></div>${p.same ? '完全相同' : '看起来一样（差 ' + p.d + '/64）'}<br>${esc(short(p.b.name).split('/').pop())}</div>`).join('')}</div></div>`;
+  if (r.color.shared.length && v.hasCol) h += `<div class="blk"><h3>相同的配色 <small>${r.color.shared.length} / ${r.color.a} 种</small></h3><div style="display:flex;flex-wrap:wrap;gap:6px">${r.color.shared.slice(0, 48).map(c => `<span title="${c}" style="width:26px;height:26px;border-radius:50%;background:${c};box-shadow:0 0 0 1px #d4d2d7"></span>`).join('')}</div></div>`;
   if (r.mark.shared.length) h += `<div class="blk"><h3>相同的作者特征 <small>${r.mark.shared.length} / ${r.mark.a} 个独特命名</small></h3><ul class="lst">${r.mark.shared.slice(0, 40).map(([k, w]) => `<li>${esc(k)} <small>${esc(w)}</small></li>`).join('')}</ul></div>`;
   h += `<div class="acts"><button id="dl" class="dark">下载证据报告</button><button id="cp">复制结论</button></div>
     <p class="note">生成时间 ${new Date().toLocaleString('zh-CN', { hour12: false })} · 结果只是参考证据，不是法律结论。</p>`;
   const out = $('#out'); out.innerHTML = h; out.classList.remove('hide');
   out.scrollIntoView({ behavior: 'smooth', block: 'start' });
-  const summary = `【小手机溯源 扫描结论】${v.level}${v.sale ? ' · 疑似二贩' : ''}（相似度指数 ${v.score}）\n原作 A：${srcA}\n疑似 B：${srcB}\n代码原样 ${pct(r.exact.inB)}% · 改名后结构 ${pct(r.struct.inB)}% · 文案 ${r.phr.shared.length}/${r.phr.a} 句相同 · 图片 ${r.img.pairs.length}/${r.img.a} 张相同或相似${v.reasons.length ? '\n' + v.reasons.join('、') : ''}\n${new Date().toLocaleString('zh-CN', { hour12: false })} · 仅供参考`;
+  const nb = r.idsB.filter(x => x.onlyB).slice(0, 6).map(x => x.kind + ' ' + x.id).join('、');
+  const summary = `【小手机溯源 扫描结论】${v.level}${v.sale ? ' · 疑似二贩' : ''}（相似度指数 ${v.score}，${kinds}）\n原作 A：${srcA}\n疑似 B：${srcB}\n` +
+    [v.hasCode && `代码原样 ${pct(r.exact.inB)}% · 改名后结构 ${pct(r.struct.inB)}%`, v.hasProse && `文字原样 ${pct(r.prose.exact)}% · 相近 ${pct(r.prose.loose)}%（改写 ${r.prose.rewritten} 段）`, v.hasEnt && `世界书 ${r.entries.pairs.length}/${r.entries.a} 条`, r.fields.list.length && `人设 ${r.fields.hit}/${r.fields.list.length} 项`, v.hasImg && `图片 ${r.img.pairs.length}/${r.img.a} 张`].filter(Boolean).join(' · ') +
+    (v.reasons.length ? '\n' + v.reasons.join('、') : '') + (nb ? '\nB 里的 ID：' + nb : '') + `\n${new Date().toLocaleString('zh-CN', { hour12: false })} · 仅供参考`;
   $('#cp').onclick = async () => { try { await navigator.clipboard.writeText(summary); $('#cp').textContent = '已复制'; } catch { prompt('复制下面这段', summary); } };
   $('#dl').onclick = () => {
     const css = [...document.styleSheets].map(s => { try { return [...s.cssRules].map(x => x.cssText).join('\n'); } catch { return ''; } }).join('\n');
@@ -348,7 +579,7 @@ for (const side of $$('.side')) {
   side.mode = 'url';
   $$('.tabs button', side).forEach(b => b.onclick = () => {
     side.mode = b.dataset.m; $$('.tabs button', side).forEach(x => x.classList.toggle('on', x === b));
-    $('.in-url', side).classList.toggle('hide', side.mode !== 'url'); $('.in-file', side).classList.toggle('hide', side.mode !== 'file');
+    $('.in-url', side).classList.toggle('hide', side.mode !== 'url'); $('.in-file', side).classList.toggle('hide', side.mode !== 'file'); $('.in-text', side).classList.toggle('hide', side.mode !== 'text');
   });
   $('input[type=file]', side).onchange = e => { const fs = [...e.target.files]; $('.picked', side).textContent = fs.length ? fs.map(f => f.name).join('、') : ''; };
 }
@@ -357,6 +588,12 @@ async function load(side, tick) {
     let u = $('input[type=url]', side).value.trim(); if (!u) throw new Error('请填 ' + (side.id === 'sideA' ? '原作' : '疑似版本') + ' 的链接');
     if (!/^https?:\/\//i.test(u)) u = 'https://' + u;
     return { ...(await crawl(u, tick)), src: u };
+  }
+  if (side.mode === 'text') {
+    const t = $('textarea', side).value; if (!t.trim()) throw new Error('请粘贴 ' + (side.id === 'sideA' ? '原作' : '疑似版本') + ' 的文字');
+    const f = { name: '粘贴的文字.txt', text: t, prose: !/^\s*[\[{]/.test(t) };
+    if (/^\s*[\[{]/.test(t)) f.name = '粘贴的内容.json';
+    return { files: [f], libs: [], src: '粘贴的文字（' + t.length + ' 字）' };
   }
   const fs = [...$('input[type=file]', side).files]; if (!fs.length) throw new Error('请选择 ' + (side.id === 'sideA' ? '原作' : '疑似版本') + ' 的文件');
   return { ...(await readLocal(fs, tick)), src: fs.map(f => f.name).join('、') };
@@ -379,5 +616,5 @@ $('#go').onclick = async () => {
     tick('出错了：' + e.message, 0);
   } finally { go.disabled = false; }
 };
-window.__suyuan = { tokenize, codeCompare, phrases, markers, saleSignals, judge, unzip };
+window.__suyuan = { tokenize, codeCompare, phrases, markers, saleSignals, judge, unzip, pngCard, expandJSON, proseCompare, findIds };
 })();
