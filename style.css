@@ -79,3 +79,11 @@ input[type=url]{width:100%;border:0;border-bottom:1px solid var(--ink);padding:8
 textarea{width:100%;border:1px solid #dcdbe0;padding:8px;font:14px/1.6 var(--sans);resize:vertical;border-radius:0;outline:none}
 textarea:focus{border-color:var(--ink)}
 .tabs button{padding:4px 10px}
+.modes{display:flex;gap:6px;margin:18px 0 4px;border:1px solid var(--ink);border-radius:999px;padding:3px}
+.modes button{flex:1;border:0;background:none;border-radius:999px;padding:8px 0;font:600 13px var(--sans);color:var(--mute)}
+.modes button.on{background:var(--ink);color:#fff}
+.ln{display:block;width:100%;border:0;border-bottom:1px solid #dcdbe0;padding:9px 0;font:15px var(--sans);outline:none;border-radius:0;margin-bottom:4px}
+.ck{display:flex;gap:8px;align-items:center;font-size:13px;margin-top:10px}
+.out{margin-top:22px}
+.mini{border:1px solid var(--ink);background:#fff;border-radius:999px;font-size:11px;padding:1px 8px;margin-left:6px}
+#sideQ .no{background:var(--red)}
