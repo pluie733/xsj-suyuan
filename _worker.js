@@ -90,6 +90,45 @@ async function api(req, env, p, url) {
   return json({ error: 'not found' }, 404);
 }
 
+
+/* ---------------- 原链接扒贩子：用原作的文件指纹去公开索引里找副本 ---------------- */
+async function sha256hex(buf) { const h = await crypto.subtle.digest('SHA-256', buf); return [...new Uint8Array(h)].map(b => b.toString(16).padStart(2, '0')).join(''); }
+async function hunt(u) {
+  const base = new URL(u); if (!/^https?:$/.test(base.protocol) || bad(base.hostname)) throw new Error('链接不对');
+  const UA = { 'user-agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1 xsj-suyuan/1.0' };
+  const r = await fetch(base.toString(), { headers: UA, redirect: 'follow' }); const html = await r.text();
+  const origin = new URL(r.url);
+  const title = ((html.match(/<title[^>]*>([^<]{2,80})<\/title>/i) || [])[1] || '').trim();
+  const srcs = new Set();
+  for (const m of html.matchAll(/(?:<(?:script[^>]+src|link[^>]+href)=|["'`])["']?((?:\.?\/)?[\w\/.-]+\.(?:m?js|css)(?:\?[^"'`#\s]*)?)["'`]/gi)) {
+    try { const x = new URL(m[1], origin); if (x.hostname === origin.hostname && /\.(m?js|css)(\?|$)/i.test(x.pathname)) srcs.add(x.toString()); } catch {}
+  }
+  const files = [];
+  for (const s of [...srcs].slice(0, 12)) {
+    try { const fr = await fetch(s, { headers: UA }); if (!fr.ok) continue; const b = await fr.arrayBuffer(); if (b.byteLength < 2000) continue; files.push({ url: s, name: new URL(s).pathname.split('/').pop(), sha: await sha256hex(b) }); } catch {}
+  }
+  files.push({ url: origin.toString(), name: '首页', sha: await sha256hex(new TextEncoder().encode(html)) });
+  const own = origin.hostname.replace(/^www\./, '');
+  const found = new Map();
+  const q = async (query, why) => {
+    try {
+      const d = await fetch('https://urlscan.io/api/v1/search/?size=100&q=' + encodeURIComponent(query), { headers: { accept: 'application/json' } }).then(x => x.json());
+      for (const it of d.results || []) {
+        const host = ((it.page && it.page.domain) || '').toLowerCase(); if (!host || host === own || host.endsWith('.' + own)) continue;
+        const o = found.get(host) || { host, url: (it.task && it.task.url) || (it.page && it.page.url) || '', last: 0, why: new Set(), n: 0 };
+        const t = Date.parse((it.task && it.task.time) || '') || 0; if (t > o.last) { o.last = t; o.url = (it.page && it.page.url) || o.url; }
+        o.why.add(why); o.n++; found.set(host, o);
+      }
+      return (d.results || []).length;
+    } catch { return 0; }
+  };
+  for (const f of files) await q('hash:' + f.sha, '用了同一份 ' + f.name);
+  if (title && title.length >= 2) await q('page.title:"' + title.replace(/"/g, '') + '"', '标题一样「' + title + '」');
+  const list = [...found.values()].map(o => ({ host: o.host, url: o.url, last: o.last, why: [...o.why], n: o.n, strong: [...o.why].some(w => w.startsWith('用了同一份')) }))
+    .sort((a, b) => (b.strong - a.strong) || (b.why.length - a.why.length) || (b.last - a.last)).slice(0, 30);
+  return { origin: origin.toString(), title, files: files.map(f => ({ name: f.name, sha: f.sha.slice(0, 12) })), candidates: list };
+}
+
 export default {
   async fetch(req, env) {
     const url = new URL(req.url); const p = url.pathname;
@@ -105,6 +144,7 @@ export default {
         return new Response(buf, { status: r.status, headers: { ...CORS, 'content-type': r.headers.get('content-type') || 'application/octet-stream', 'x-final-url': r.url, 'cache-control': 'no-store' } });
       } catch (e) { return new Response('抓取失败：' + e.message, { status: 502, headers: CORS }); }
     }
+    if (p === '/api/hunt') { try { return json(await hunt(url.searchParams.get('u') || '')); } catch (e) { return json({ error: e.message }, 400); } }
     if (p.startsWith('/api/')) return api(req, env, p, url);
     return env.ASSETS.fetch(req);
   }
