@@ -65,12 +65,12 @@ const short = u => { try { const x = new URL(u); return x.host + x.pathname; } c
 
 /* ---------------- 读取：文件 / zip ---------------- */
 async function readLocal(list, tick) {
-  const files = []; const libs = [];
+  const files = []; const libs = []; const meta = [];
   for (const f of list) {
     tick('读取 ' + f.name);
     const buf = await f.arrayBuffer();
-    if (/\.zip$/i.test(f.name)) { for (const z of await unzip(buf)) { if (/\.docx$/i.test(z.name)) files.push({ name: z.name, text: await docxText(z.buf), prose: true }); else push(z.name, z.buf); } }
-    else if (/\.docx$/i.test(f.name)) files.push({ name: f.name, text: await docxText(buf), prose: true });
+    if (/\.zip$/i.test(f.name)) { const zs = await unzip(buf); zipMeta(zs, f.name, meta); for (const z of zs) { if (/^docProps\/core\.xml$/.test(z.name)) docMeta(dec(z.buf), f.name, meta); if (/\.docx$/i.test(z.name)) files.push({ name: z.name, text: await docxText(z.buf), prose: true }); else push(z.name, z.buf); } }
+    else if (/\.docx$/i.test(f.name)) { files.push({ name: f.name, text: await docxText(buf), prose: true }); try { const zs = await unzip(buf); const c = zs.find(z => z.name === 'docProps/core.xml'); if (c) docMeta(dec(c.buf), f.name, meta); } catch {} }
     else push(f.name, buf);
   }
   function push(name, buf) {
@@ -80,7 +80,15 @@ async function readLocal(list, tick) {
     if (IMG_EXT.test(name)) files.push({ name, buf, img: true });
     else if (TEXT_EXT.test(name)) files.push({ name, text: dec(buf) });
   }
-  return { files, libs };
+  return { files, libs, meta };
+}
+function zipMeta(zs, name, meta) {
+  if (zs.comment) meta.push({ kind: 'zip 备注', val: zs.comment.slice(0, 80), file: name });
+  const ts = (zs.times || []).filter(d => d.getFullYear() > 1990).sort((a, b) => b - a);
+  if (ts.length) { const fmt = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')} ${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`; meta.push({ kind: '压缩包里最后改动的时间', val: fmt(ts[0]), ctx: '最早 ' + fmt(ts[ts.length - 1]) + '，按打包那台电脑的时钟', file: name }); }
+}
+function docMeta(xml, name, meta) {
+  for (const [tag, kind] of [['dc:creator', '文档作者'], ['cp:lastModifiedBy', '最后修改人'], ['dcterms:modified', '文档修改时间']]) { const m = xml.match(new RegExp('<' + tag + '[^>]*>([^<]{1,80})</' + tag + '>')); if (m) meta.push({ kind, val: m[1], file: name }); }
 }
 async function unzip(buf) {
   const v = new DataView(buf); const u8 = new Uint8Array(buf); const out = [];
@@ -88,9 +96,12 @@ async function unzip(buf) {
   for (let i = buf.byteLength - 22; i >= Math.max(0, buf.byteLength - 70000); i--) if (v.getUint32(i, true) === 0x06054b50) { e = i; break; }
   if (e < 0) throw new Error('zip 读不出来');
   const n = v.getUint16(e + 10, true); let p = v.getUint32(e + 16, true);
+  const cmLen = v.getUint16(e + 20, true); out.comment = cmLen ? new TextDecoder().decode(u8.subarray(e + 22, e + 22 + cmLen)) : ''; out.times = [];
   for (let k = 0; k < n; k++) {
     if (v.getUint32(p, true) !== 0x02014b50) break;
     const method = v.getUint16(p + 10, true), csize = v.getUint32(p + 20, true);
+    const dt = v.getUint16(p + 12, true), dd = v.getUint16(p + 14, true);
+    out.times.push(new Date(1980 + (dd >> 9), ((dd >> 5) & 15) - 1, dd & 31, dt >> 11, (dt >> 5) & 63, (dt & 31) * 2));
     const nl = v.getUint16(p + 28, true), xl = v.getUint16(p + 30, true), cl = v.getUint16(p + 32, true), lo = v.getUint32(p + 42, true);
     const name = new TextDecoder().decode(u8.subarray(p + 46, p + 46 + nl));
     p += 46 + nl + xl + cl;
@@ -203,7 +214,7 @@ function saleSignals(files) {
   const m = new Map();
   for (const f of files) for (const [k, re] of SALE) for (const x of f.text.matchAll(re)) {
     const i = x.index; const near = f.text.slice(Math.max(0, i - 24), i + x[0].length + 24); if (/免费|不收|别信|是假的|骗子|禁止|严禁|不要|不得|二卖|倒卖|二传|二改/.test(near)) continue; const ctx = f.text.slice(Math.max(0, i - 18), i + x[0].length + 18).replace(/\s+/g, ' ');
-    if (!m.has(k)) m.set(k, []); const a = m.get(k); if (a.length < 3) a.push({ file: f.name, ctx });
+    if (!m.has(k)) m.set(k, []); const a = m.get(k); const key = ctx.replace(/[^\u3400-\u9fff\w]/g, '').slice(4, 24); if (a.length < 3 && !a.some(y => y.key === key)) a.push({ file: f.name, ctx, key });
   }
   return m;
 }
@@ -409,6 +420,106 @@ function findIds(files, extra) {
   return [...m.values()].slice(0, 80);
 }
 
+
+/* ---------------- 扒痕迹 ---------------- */
+const HOST_RULES = [
+  [/([a-z0-9-]+)\.github\.io/gi, 'GitHub Pages 账号'], [/github\.com\/([\w-]{2,39})\/([\w.-]+)/gi, 'GitHub 仓库'],
+  [/raw\.githubusercontent\.com\/([\w-]{2,39})\/([\w.-]+)/gi, 'GitHub 仓库'], [/cdn\.jsdelivr\.net\/gh\/([\w-]{2,39})\/([\w.-]+)/gi, 'GitHub 仓库'],
+  [/([a-z0-9-]+)\.gitee\.io/gi, 'Gitee 账号'], [/gitee\.com\/([\w-]{2,39})\/([\w.-]+)/gi, 'Gitee 仓库'],
+  [/([a-z0-9-]+)\.pages\.dev/gi, 'Cloudflare Pages 项目'], [/([a-z0-9-]+)\.([a-z0-9-]+)\.workers\.dev/gi, 'Cloudflare Workers 账号'],
+  [/([a-z0-9-]+)\.netlify\.app/gi, 'Netlify 项目'], [/([a-z0-9-]+)\.vercel\.app/gi, 'Vercel 项目'],
+  [/([a-z0-9-]+)\.surge\.sh/gi, 'Surge 项目'], [/([a-z0-9-]+)\.glitch\.me/gi, 'Glitch 项目'], [/([a-z0-9-]+)\.onrender\.com/gi, 'Render 项目'],
+  [/([a-z0-9-]+)\.supabase\.co/gi, 'Supabase 项目'], [/([a-z0-9-]+)\.firebaseapp\.com/gi, 'Firebase 项目'], [/([a-z0-9-]+)\.web\.app/gi, 'Firebase 项目'],
+  [/([a-z0-9-]+)\.tcloudbaseapp\.com/gi, '腾讯云开发'], [/([a-z0-9-]+)\.vip\.cpolar\.cn/gi, 'cpolar 内网穿透']
+];
+const STAT_RULES = [
+  [/gtag\(\s*['"]config['"]\s*,\s*['"](G-[A-Z0-9]{6,12}|UA-\d+-\d+)['"]/g, 'Google 统计'], [/googletagmanager\.com\/gtag\/js\?id=([\w-]+)/g, 'Google 统计'],
+  [/hm\.baidu\.com\/hm\.js\?([0-9a-f]{32})/g, '百度统计'], [/(?:cnzz|umeng)\.com\/[^"']*?(?:web_id|id)=(\d{6,})/g, 'CNZZ 统计'],
+  [/js\.users\.51\.la\/(\d+)\.js|LA\.init\(\{\s*id\s*:\s*["']([\w]+)["']/g, '51la 统计'], [/data-website-id=["']([0-9a-f-]{36})["']/g, 'Umami 统计'],
+  [/clarity\.ms\/tag\/([a-z0-9]+)/g, 'Clarity 统计'], [/plausible\.io\/js[^"']*["'][^>]*data-domain=["']([^"']+)/g, 'Plausible 统计']
+];
+const KEY_RULES = [[/\bsk-[A-Za-z0-9_-]{20,}/g, 'AI 接口密钥'], [/\bAIza[0-9A-Za-z_-]{30,}/g, 'Google 密钥'], [/\bghp_[A-Za-z0-9]{30,}/g, 'GitHub 令牌'], [/\bxox[bpa]-[A-Za-z0-9-]{20,}/g, 'Slack 令牌']];
+const COMMON_HOST = /(^|\.)(googleapis|gstatic|google|jsdelivr|unpkg|cdnjs|cloudflare|bootcdn|staticfile|baomitu|w3|w3c|schema|mozilla|apple|github|githubusercontent|openai|anthropic|deepseek|moonshot|bigmodel|dashscope|aliyuncs|volces|siliconflow|openrouter|x\.ai|groq|mistral|qq|weixin|qpic|bilibili|hdslb|music\.163|126\.net|163|kugou|kuwo|xiaohongshu|xhscdn|weibo|sinaimg|douyin|example|localhost|fonts|unsplash|picsum|placeholder|wikipedia|tailwindcss|jquery|baidu)\.?/i;
+const AI_HOST = /(openai|anthropic|deepseek|moonshot|bigmodel|dashscope|volces|siliconflow|openrouter|x\.ai|groq|mistral|gemini|generativelanguage)/i;
+const maskKey = k => k.slice(0, 6) + '…' + k.slice(-4);
+function exifInfo(buf) {
+  const u = new Uint8Array(buf); const out = {}; if (u[0] !== 0xFF || u[1] !== 0xD8) return out;
+  let p = 2;
+  while (p + 4 < u.length && u[p] === 0xFF) {
+    const mk = u[p + 1], len = (u[p + 2] << 8) | u[p + 3];
+    if (mk === 0xFE) out['注释'] = new TextDecoder().decode(u.subarray(p + 4, p + 2 + len)).slice(0, 80);
+    if (mk === 0xE1 && String.fromCharCode(...u.subarray(p + 4, p + 8)) === 'Exif') {
+      const t = p + 10; const le = u[t] === 0x49; const v = new DataView(buf, t);
+      const g16 = o => v.getUint16(o, le), g32 = o => v.getUint32(o, le);
+      try {
+        const ifd = g32(4); const n = g16(ifd); const TAG = { 0x010F: '相机品牌', 0x0110: '机型', 0x0131: '软件', 0x0132: '修改时间', 0x013B: '作者', 0x8298: '版权' };
+        for (let i = 0; i < n; i++) { const e = ifd + 2 + i * 12; const tag = g16(e), type = g16(e + 2), cnt = g32(e + 4); if (TAG[tag] && type === 2) { const off = cnt > 4 ? g32(e + 8) : e + 8; out[TAG[tag]] = new TextDecoder().decode(new Uint8Array(buf, t + off, Math.min(cnt, 80))).replace(/\0+$/, ''); } }
+      } catch {}
+    }
+    if (mk === 0xDA) break; p += 2 + len;
+  }
+  return out;
+}
+function pngInfo(buf) {
+  const u = new Uint8Array(buf); const out = {}; if (u[0] !== 0x89 || u[1] !== 0x50) return out;
+  const v = new DataView(buf); let p = 8;
+  while (p + 8 < u.length) { const len = v.getUint32(p); const type = String.fromCharCode(u[p + 4], u[p + 5], u[p + 6], u[p + 7]);
+    if (type === 'tEXt' || type === 'iTXt') { const d = u.subarray(p + 8, p + 8 + len); const z = d.indexOf(0); const k = new TextDecoder('latin1').decode(d.subarray(0, z)); if (!/^(chara|ccv3)$/i.test(k)) { let t = type === 'tEXt' ? new TextDecoder('latin1').decode(d.subarray(z + 1)) : new TextDecoder().decode(d.subarray(z + 1)).replace(/^[\0-\x1f]+/, ''); if (/^(Author|Software|Comment|Copyright|Title|Description|Source|Creation Time|XML:com\.adobe\.xmp)$/i.test(k)) { if (/xmp/i.test(k)) { const m = t.match(/<(?:xmp:CreatorTool|dc:creator)[^>]*>([\s\S]{1,80}?)<\//); if (m) out['制作软件/作者'] = m[1].replace(/<[^>]+>/g, '').trim(); } else out[k] = t.slice(0, 80); } } }
+    if (type === 'IEND') break; p += 12 + len; }
+  return out;
+}
+function traces(side, other) {
+  const T = []; const seen = new Set(); const add = (kind, val, ctx, file) => { const k = kind + '|' + val; if (seen.has(k)) return; seen.add(k); T.push({ kind, val, ctx: ctx || '', file: file || '' }); };
+  const oText = other ? other.files.filter(f => !f.img).map(f => f.text).join('\n') : '';
+  // 来源链接本身
+  if (/^https?:/.test(side.src || '')) { for (const [re, kind] of HOST_RULES) for (const m of (side.src).matchAll(new RegExp(re.source, 'gi'))) add(kind, m.slice(1).filter(Boolean).join('/'), '链接地址', side.src); }
+  for (const f of side.files) {
+    if (f.img) {
+      const info = /\.png(\?|$)/i.test(f.name) || new Uint8Array(f.buf)[0] === 0x89 ? pngInfo(f.buf) : exifInfo(f.buf);
+      for (const k in info) if (info[k]) add('图片信息 · ' + k, info[k], '', f.name);
+      continue;
+    }
+    const t = f.text;
+    for (const [re, kind] of HOST_RULES) for (const m of t.matchAll(re)) { const v = m.slice(1).filter(Boolean).join('/'); if (!/^(www|cdn|api|raw|gist|user|username|example|your-?name|xxx)$/i.test(m[1])) add(kind, v, '', f.name); }
+    for (const [re, kind] of STAT_RULES) for (const m of t.matchAll(re)) { const v = m.slice(1).filter(Boolean)[0]; if (v) add(kind, v, '同一个统计 ID 说明这些网站属于同一个人', f.name); }
+    for (const [re, kind] of KEY_RULES) for (const m of t.matchAll(re)) add(kind, maskKey(m[0]), '已打码；能看出这份是谁的接口在付钱', f.name);
+    for (const m of t.matchAll(/(?:[A-Za-z]:\\\\?(?:Users|Documents and Settings)\\\\?|\/Users\/|\/home\/)([^\\/\s"'<>]{2,30})/g)) if (!/^(runner|user|admin|public|shared|default|guest|ubuntu|node|root|vsts)$/i.test(m[1])) add('电脑用户名', m[1], m[0].slice(0, 60), f.name);
+    for (const m of t.matchAll(/sourceMappingURL=([^\s*'"]+)/g)) add('源码映射文件', m[1].slice(0, 80), '可能带着原始文件路径', f.name);
+    for (const m of t.matchAll(/(?:fetch|axios(?:\.\w+)?|new\s+WebSocket|open)\s*\(\s*[`'"](https?:\/\/|wss?:\/\/)([a-z0-9.-]+\.[a-z]{2,})/gi)) {
+      const host = m[2].toLowerCase(); if (COMMON_HOST.test(host) && !AI_HOST.test(host)) continue;
+      const isNew = other && !oText.includes(host);
+      if (AI_HOST.test(host)) { if (isNew) add('新接的 AI 接口', host, '原作里没有', f.name); continue; }
+      add(isNew ? '新接的服务器（原作没有）' : '连接的服务器', host, '', f.name);
+    }
+    for (const m of t.matchAll(/(?:api_?base|base_?url|endpoint|server|host)\s*[:=]\s*[`'"](https?:\/\/[a-z0-9.-]+\.[a-z]{2,})/gi)) { const host = m[1].replace(/^https?:\/\//, ''); if (!COMMON_HOST.test(host)) add(other && !oText.includes(host) ? '新接的服务器（原作没有）' : '连接的服务器', host, '', f.name); }
+  }
+  for (const m of side.meta || []) add(m.kind, m.val, m.ctx || '', m.file || '');
+  return T;
+}
+
+/* ---------------- 指纹（登记和一键查共用） ---------------- */
+function fnv(s) { let h = 0x811c9dc5; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } return h >>> 0; }
+async function fingerprint(side, tick) {
+  await enrich(side);
+  const tf = side.files.filter(f => !f.img);
+  const P = new Set(), C = new Set(), I = new Set();
+  const pt = clean(proseText(tf));
+  for (let i = 0; i + 8 <= pt.length; i++) { const h = fnv(pt.slice(i, i + 8)); if (h % 4 === 0) P.add(h); if (P.size >= 30000) break; }
+  tick && tick('计算代码指纹');
+  const code = tf.filter(f => !f.prose && !/›/.test(f.name) && !/\.(txt|md|docx)$/i.test(f.name));
+  for (const f of code) {
+    const tk = tokenize(f); const ids = new Int32Array(tk.toks.length); for (let i = 0; i < ids.length; i++) ids[i] = fnv(tk.toks[i]) | 0;
+    for (const h of kgrams(ids, 18)) { if (h % 16 === 0) C.add(h); if (C.size >= 30000) break; }
+    await idle();
+  }
+  tick && tick('计算图片指纹');
+  for (const f of side.files.filter(f => f.img).slice(0, 200)) {
+    const x = await imgInfo(f); I.add(parseInt(x.sha.slice(0, 8), 16));
+    if (x.d) { let a = 0; for (let i = 0; i < 32; i++) a = (a << 1) | x.d[i]; let b = 0; for (let i = 32; i < 64; i++) b = (b << 1) | x.d[i]; I.add(((a ^ Math.imul(b, 2654435761)) >>> 0) | 1); }
+  }
+  return { p: [...P], c: [...C], i: [...I] };
+}
+
 /* ---------------- 分析 ---------------- */
 async function analyse(A, B, tick) {
   tick('识别类型', .5);
@@ -444,6 +555,7 @@ async function analyse(A, B, tick) {
   const sA = saleSignals(tA), sB = saleSignals(tB);
   const newSale = [...sB.entries()].filter(([k]) => !sA.has(k));
   const idsA = findIds(tA, A.ids0), idsB = findIds(tB, B.ids0);
+  const trB = traces(B, A);
   const keyA = new Set(idsA.map(x => x.kind + '|' + x.id));
   idsB.forEach(x => x.onlyB = !keyA.has(x.kind + '|' + x.id));
   tick('比对图片', .85);
@@ -468,7 +580,7 @@ async function analyse(A, B, tick) {
     mark: { a: mA.size, shared: sharedM.map(k => [k, mA.get(k)]), rate: mA.size ? sharedM.length / mA.size : 0 },
     color: { a: cA.size, shared: sharedC, rate: cA.size ? sharedC.length / cA.size : 0 },
     img: { a: IA.length, b: IB.length, pairs: imgPairs, rate: IA.length ? imgPairs.length / IA.length : 0 },
-    idsA, idsB, lostAuthor, newAuthor, newSale,
+    idsA, idsB, trB, lostAuthor, newAuthor, newSale,
     libsA: A.libs, libsB: B.libs, nA: A.files.length, nB: B.files.length
   };
   r.verdict = judge(r);
@@ -513,6 +625,13 @@ function judge(r) {
 }
 
 /* ---------------- 界面 ---------------- */
+
+function traceBlock(T, who) {
+  if (!T || !T.length) return '';
+  const order = k => /新接|账号|仓库|项目|统计|用户名|作者|修改人/.test(k) ? 0 : 1;
+  const L = [...T].sort((a, b) => order(a.kind) - order(b.kind));
+  return `<div class="blk"><h3>扒到的痕迹 <small>${esc(who)}里藏着的线索</small></h3><ul class="lst">${L.slice(0, 40).map(x => `<li><em>${esc(x.kind)}</em> · <b style="font-weight:600">${esc(x.val)}</b>${x.ctx ? `<br><small>${esc(x.ctx)}</small>` : ''}${x.file ? `<br><small>${esc(short(x.file))}</small>` : ''}</li>`).join('')}</ul><p class="note">这些都是从文件本身读出来的：托管账号、统计 ID、服务器域名可以直接拿去向对应平台举报，平台能查到背后的人。</p></div>`;
+}
 const pct = v => Math.round(v * 100);
 function meter(k, v, note) { return `<div class="mt"><div class="k">${k}</div><div class="v">${pct(v)}<small>%</small></div><div class="t"><i style="width:${pct(v)}%"></i></div>${note ? `<div class="k" style="margin-top:4px">${note}</div>` : ''}</div>`; }
 const cut = (t, n) => t.length > n ? t.slice(0, n) + '…' : t;
@@ -534,6 +653,7 @@ function render(r, srcA, srcB) {
     <div class="meters">${ms.join('')}</div>
     <div class="ds" style="margin-top:10px;font-size:11px">A 读到 ${r.nA} 个文件，B 读到 ${r.nB} 个文件${v.hasCode ? ` · 疑似版本里约 ${pct(1 - r.exact.ofB)}% 的代码不来自原作` : ''}${r.libsA.length || r.libsB.length ? ` · 已跳过公共库 ${new Set([...r.libsA, ...r.libsB].map(x => x.split('/').pop())).size} 个` : ''}</div>
   </div>`;
+  h += traceBlock(r.trB, '疑似版本');
   // ID 线索
   const idB = r.idsB, idA = r.idsA;
   if (idA.length || idB.length) {
@@ -576,6 +696,7 @@ function render(r, srcA, srcB) {
 
 /* ---------------- 交互 ---------------- */
 for (const side of $$('.side')) {
+  if (!$('.tabs', side)) continue;
   side.mode = 'url';
   $$('.tabs button', side).forEach(b => b.onclick = () => {
     side.mode = b.dataset.m; $$('.tabs button', side).forEach(x => x.classList.toggle('on', x === b));
@@ -584,18 +705,19 @@ for (const side of $$('.side')) {
   $('input[type=file]', side).onchange = e => { const fs = [...e.target.files]; $('.picked', side).textContent = fs.length ? fs.map(f => f.name).join('、') : ''; };
 }
 async function load(side, tick) {
+  const nm = side.dataset.nm || (side.id === 'sideA' ? '原作' : '疑似版本');
   if (side.mode === 'url') {
-    let u = $('input[type=url]', side).value.trim(); if (!u) throw new Error('请填 ' + (side.id === 'sideA' ? '原作' : '疑似版本') + ' 的链接');
+    let u = $('input[type=url]', side).value.trim(); if (!u) throw new Error('请填' + nm + '的链接');
     if (!/^https?:\/\//i.test(u)) u = 'https://' + u;
     return { ...(await crawl(u, tick)), src: u };
   }
   if (side.mode === 'text') {
-    const t = $('textarea', side).value; if (!t.trim()) throw new Error('请粘贴 ' + (side.id === 'sideA' ? '原作' : '疑似版本') + ' 的文字');
+    const t = $('textarea', side).value; if (!t.trim()) throw new Error('请粘贴' + nm + '的文字');
     const f = { name: '粘贴的文字.txt', text: t, prose: !/^\s*[\[{]/.test(t) };
     if (/^\s*[\[{]/.test(t)) f.name = '粘贴的内容.json';
     return { files: [f], libs: [], src: '粘贴的文字（' + t.length + ' 字）' };
   }
-  const fs = [...$('input[type=file]', side).files]; if (!fs.length) throw new Error('请选择 ' + (side.id === 'sideA' ? '原作' : '疑似版本') + ' 的文件');
+  const fs = [...$('input[type=file]', side).files]; if (!fs.length) throw new Error('请选择' + nm + '的文件');
   return { ...(await readLocal(fs, tick)), src: fs.map(f => f.name).join('、') };
 }
 $('#go').onclick = async () => {
@@ -616,5 +738,66 @@ $('#go').onclick = async () => {
     tick('出错了：' + e.message, 0);
   } finally { go.disabled = false; }
 };
+
+/* ---------------- 一键查 / 登记 ---------------- */
+$$('#modes button').forEach(b => b.onclick = () => { $$('#modes button').forEach(x => x.classList.toggle('on', x === b)); $$('.mode').forEach(m => m.classList.toggle('hide', m.id !== 'mode-' + b.dataset.m)); });
+const lvOf = s => s >= .9 ? '二传' : s >= .3 ? '二改' : s >= .1 ? '部分借用' : '少量重合';
+function progress(box) { const pr = $('.prog', box), bar = $('.bar i', pr), msg = $('p', pr); pr.classList.remove('hide'); return (t, p) => { msg.textContent = t; if (p != null) bar.style.width = (p * 100) + '%'; }; }
+$('#goQ').onclick = async () => {
+  const box = $('#mode-q'), go = $('#goQ'), out = $('#outQ'); go.disabled = true; out.classList.add('hide'); const tick = progress(box);
+  try {
+    tick('读取疑似版本', .1);
+    const B = await load($('#sideQ'), t => tick(t));
+    if (!B.files.length) throw new Error('没有读到可以检查的内容');
+    tick('计算指纹', .4);
+    const fp = await fingerprint(B, t => tick(t, .55));
+    tick('在登记过的原作里找', .7);
+    const r = await fetch('/api/lookup', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ fp }) }).then(x => x.json());
+    if (r.error) throw new Error(r.error);
+    tick('扒痕迹', .85);
+    const tf = B.files.filter(f => !f.img);
+    const T = traces(B, null), ids = findIds(tf, B.ids0), sale = [...saleSignals(tf).entries()];
+    let h = '';
+    if (r.results.length) {
+      const top = r.results[0];
+      h += `<div class="verdict"><div class="score"><b>${pct(top.score)}</b><span>和原作重合</span></div><div class="k" style="font-size:11px;color:var(--mute);letter-spacing:2px">认出来了</div><div class="lv red">${esc(lvOf(top.score))}${sale.length && top.score >= .3 ? ' · 疑似二贩' : ''}</div><div class="ds">这份很可能来自《${esc(top.name)}》，作者 ${esc(top.author)}${top.contact ? '（' + esc(top.contact) + '）' : ''}，${new Date(top.created).toLocaleDateString('zh-CN')} 登记。</div>
+      <div class="meters">${top.np ? meter('文字', top.prose, `${top.mp} / ${top.np}`) : ''}${top.nc >= 5 ? meter('代码', top.code, `${top.mc} / ${top.nc}`) : ''}${top.ni >= 1 ? meter('图片', top.img, `${top.mi} / ${top.ni}`) : ''}${meter('这份里来自原作', top.ofB, '占疑似版本的比例')}</div></div>`;
+      if (r.results.length > 1) h += `<div class="blk"><h3>其他可能的原作</h3><ul class="lst">${r.results.slice(1).map(x => `<li>《${esc(x.name)}》 · ${esc(x.author)} <span style="float:right;color:var(--red)">${pct(x.score)}%</span></li>`).join('')}</ul></div>`;
+    } else h += `<div class="verdict"><div class="lv">没认出来</div><div class="ds">在已经登记的 ${r.registered} 份原作里，没有找到明显重合。原作还没登记的话，请作者先到「登记原作」登记一次。</div></div>`;
+    h += traceBlock(T, '这份');
+    if (ids.length) h += `<div class="blk"><h3>ID 线索 <small>这份里出现的账号</small></h3><ul class="lst">${ids.slice(0, 30).map(x => `<li><em>${esc(x.kind)}</em> · <b style="font-weight:600">${esc(x.id)}</b><br><small>…${esc(x.ctx)}… · ${esc(short(x.file))}</small></li>`).join('')}</ul></div>`;
+    if (sale.length) h += `<div class="blk"><h3>二贩迹象</h3><ul class="lst">${sale.map(([k, a]) => `<li><em>${esc(k)}</em> · ${a.map(x => `…${esc(x.ctx)}…`).join('<br>')}</li>`).join('')}</ul></div>`;
+    if (!T.length && !ids.length) h += `<p class="note">这份里没有扒到账号线索。可以试试贴贩子的网站链接，或者传他发的整包文件，线索会多很多。</p>`;
+    h += `<p class="note">想要逐段对照的证据，去「比对两份」放原作和这份。</p>`;
+    out.innerHTML = h; out.classList.remove('hide'); tick('完成', 1); out.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  } catch (e) { tick('出错了：' + e.message, 0); } finally { go.disabled = false; }
+};
+const MY = () => { try { return JSON.parse(localStorage.getItem('xsj_my') || '[]'); } catch { return []; } };
+function renderMy() {
+  const L = MY(); const el = $('#myList'); if (!el) return;
+  el.innerHTML = L.length ? `<h3 style="font:600 14px var(--serif);margin:18px 0 6px">这台手机登记过的</h3><ul class="lst">${L.map((x, i) => `<li>《${esc(x.name)}》 · ${new Date(x.t).toLocaleDateString('zh-CN')} <button class="mini" data-i="${i}">撤销登记</button><br><small>管理口令 ${esc(x.admin)}（换手机前记下来）</small></li>`).join('')}</ul>` : '';
+  $$('.mini', el).forEach(b => b.onclick = async () => { const x = MY()[+b.dataset.i]; if (!confirm('撤销《' + x.name + '》的登记？')) return; const r = await fetch('/api/unregister', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id: x.id, admin: x.admin }) }).then(r => r.json()); if (r.ok) { const L2 = MY(); L2.splice(+b.dataset.i, 1); localStorage.setItem('xsj_my', JSON.stringify(L2)); renderMy(); } else alert(r.error || '没成功'); });
+}
+$('#goR').onclick = async () => {
+  const box = $('#mode-r'), go = $('#goR'), out = $('#outR'); go.disabled = true; out.classList.add('hide'); const tick = progress(box);
+  try {
+    const name = $('#rName').value.trim(), author = $('#rAuthor').value.trim(), contact = $('#rContact').value.trim();
+    if (!name || !author) throw new Error('请填作品名和作者');
+    if (!$('#rOk').checked) throw new Error('请先勾选：这是我自己的原创作品');
+    tick('读取原作', .1);
+    const A = await load($('#sideR'), t => tick(t));
+    tick('计算指纹', .4);
+    const fp = await fingerprint(A, t => tick(t, .6));
+    tick('登记中', .85);
+    const r = await fetch('/api/register', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name, author, contact, kinds: (A.kinds || []).join(' '), fp }) }).then(x => x.json());
+    if (r.error) throw new Error(r.error);
+    const L = MY(); L.unshift({ id: r.id, admin: r.admin, name, t: Date.now() }); localStorage.setItem('xsj_my', JSON.stringify(L));
+    out.innerHTML = `<div class="verdict"><div class="lv">登记好了</div><div class="ds">《${esc(name)}》已经登记，只存了指纹，没有存文件。以后任何人在「一键查」里放贩子卖的那份，都能认出是你的。</div><div class="ds" style="margin-top:8px">管理口令：<b>${esc(r.admin)}</b>（撤销登记用，请记下来）</div></div>`;
+    out.classList.remove('hide'); tick('完成', 1); renderMy();
+  } catch (e) { tick('出错了：' + e.message, 0); } finally { go.disabled = false; }
+};
+renderMy();
+fetch('/api/stats').then(r => r.json()).then(s => { if (s.registered != null) $('#regCount').textContent = s.registered; }).catch(() => {});
+
 window.__suyuan = { tokenize, codeCompare, phrases, markers, saleSignals, judge, unzip, pngCard, expandJSON, proseCompare, findIds };
 })();
