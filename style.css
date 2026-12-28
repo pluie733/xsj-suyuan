@@ -87,3 +87,4 @@ textarea:focus{border-color:var(--ink)}
 .out{margin-top:22px}
 .mini{border:1px solid var(--ink);background:#fff;border-radius:999px;font-size:11px;padding:1px 8px;margin-left:6px}
 #sideQ .no{background:var(--red)}
+.blk.weak{opacity:.55}
