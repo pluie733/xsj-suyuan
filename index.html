@@ -6,7 +6,7 @@
 <meta name="theme-color" content="#ffffff">
 <title>小手机溯源 · 二传 二改 二贩扫描</title>
 <meta name="description" content="开源、免费的小手机查重工具：放入原作和疑似版本，比对代码、文案、图片和作者特征，给出二传 / 二改 / 疑似二贩的判断和证据报告。">
-<link rel="stylesheet" href="style.css?v=2">
+<link rel="stylesheet" href="style.css?v=3">
 </head>
 <body>
 <main id="app">
@@ -18,10 +18,55 @@
     </div>
   </header>
 
-  <p class="lead">小手机、世界书、人设卡、美化包、文字都能查。放入<b>原作</b>和<b>疑似版本</b>，在你自己的浏览器里比对代码、文字、图片、配色和作者特征，还会列出两边出现的账号 ID。文件不会上传到任何服务器。</p>
+  <nav class="modes" id="modes"><button class="on" data-m="q">一键查贩子</button><button data-m="r">登记原作</button><button data-m="c">比对两份</button></nav>
 
+  <section class="mode" id="mode-q">
+    <p class="lead">把贩子卖的那份放进来：他的网站链接、整包文件，或者从他那里复制的一段文字。自动认出是谁的原作、搬了多少，再把他藏在文件里的账号、统计 ID、服务器、电脑用户名等痕迹扒出来。已登记原作 <b id="regCount">…</b> 份。</p>
+    <div class="side" id="sideQ" data-nm="贩子卖的那份">
+      <div class="tag"><span class="no">?</span>贩子卖的那份</div>
+      <div class="tabs"><button class="on" data-m="url">贴链接</button><button data-m="file">传文件</button><button data-m="text">粘贴文字</button></div>
+      <div class="in in-url"><input type="url" placeholder="https://贩子的小手机链接" autocomplete="off" autocapitalize="off" spellcheck="false"></div>
+      <div class="in in-file hide">
+        <label class="drop"><input type="file" multiple accept=".zip,.html,.htm,.js,.mjs,.css,.json,.txt,.md,.docx,.png,.jpg,.jpeg,.webp,.gif,.svg">
+          <span>小手机 zip、世界书 / 人设卡 json 或 png、美化包、txt、docx、图片<br><small>可多选</small></span></label>
+        <div class="picked"></div>
+      </div>
+      <div class="in in-text hide"><textarea rows="6" placeholder="粘贴人设、世界书、提示词或任何文字"></textarea></div>
+    </div>
+    <button id="goQ" class="go">一键查</button>
+    <div class="prog hide"><div class="bar"><i></i></div><p></p></div>
+    <section id="outQ" class="out hide"></section>
+  </section>
+
+  <section class="mode hide" id="mode-r">
+    <p class="lead">作者登记一次就好。只保存一串指纹数字，<b>不保存你的文件</b>，别人也拿不到原文。登记以后，任何人查到贩子卖的那份，都会认出是你的。</p>
+    <div class="side" id="sideR" data-nm="原作">
+      <div class="tag"><span class="no">✓</span>我的原作</div>
+      <div class="tabs"><button class="on" data-m="url">贴链接</button><button data-m="file">传文件</button><button data-m="text">粘贴文字</button></div>
+      <div class="in in-url"><input type="url" placeholder="https://你的小手机链接" autocomplete="off" autocapitalize="off" spellcheck="false"></div>
+      <div class="in in-file hide">
+        <label class="drop"><input type="file" multiple accept=".zip,.html,.htm,.js,.mjs,.css,.json,.txt,.md,.docx,.png,.jpg,.jpeg,.webp,.gif,.svg">
+          <span>小手机 zip、世界书 / 人设卡 json 或 png、美化包、txt、docx、图片<br><small>可多选</small></span></label>
+        <div class="picked"></div>
+      </div>
+      <div class="in in-text hide"><textarea rows="6" placeholder="粘贴人设、世界书、提示词或任何文字"></textarea></div>
+    </div>
+    <div class="side" style="margin-top:10px">
+      <input class="ln" id="rName" placeholder="作品名，比如：予珀宁 / 雾港世界书" maxlength="40">
+      <input class="ln" id="rAuthor" placeholder="作者名" maxlength="30">
+      <input class="ln" id="rContact" placeholder="联系方式（选填，会显示给查到的人）" maxlength="60">
+      <label class="ck"><input type="checkbox" id="rOk"> 这是我自己的原创作品</label>
+    </div>
+    <button id="goR" class="go">登记</button>
+    <div class="prog hide"><div class="bar"><i></i></div><p></p></div>
+    <section id="outR" class="out hide"></section>
+    <div id="myList"></div>
+  </section>
+
+  <section class="mode hide" id="mode-c">
+  <p class="lead">手上有原作和疑似版本两份时，逐段对照出完整证据：代码、文字和洗稿、世界书条目、人设字段、图片、配色、署名，以及扒到的痕迹。</p>
   <section class="pair">
-    <div class="side" id="sideA">
+    <div class="side" id="sideA" data-nm="原作">
       <div class="tag"><span class="no">A</span>原作</div>
       <div class="tabs"><button class="on" data-m="url">贴链接</button><button data-m="file">传文件</button><button data-m="text">粘贴文字</button></div>
       <div class="in in-url"><input type="url" placeholder="https://原作的小手机链接" autocomplete="off" autocapitalize="off" spellcheck="false"></div>
@@ -33,7 +78,7 @@
       <div class="in in-text hide"><textarea rows="6" placeholder="粘贴人设、世界书、提示词或任何文字"></textarea></div>
     </div>
     <div class="vs">vs</div>
-    <div class="side" id="sideB">
+    <div class="side" id="sideB" data-nm="疑似版本">
       <div class="tag"><span class="no">B</span>疑似版本</div>
       <div class="tabs"><button class="on" data-m="url">贴链接</button><button data-m="file">传文件</button><button data-m="text">粘贴文字</button></div>
       <div class="in in-url"><input type="url" placeholder="https://疑似二传/二改的链接" autocomplete="off" autocapitalize="off" spellcheck="false"></div>
@@ -50,9 +95,11 @@
   <div id="prog" class="prog hide"><div class="bar"><i></i></div><p></p></div>
 
   <section id="out" class="hide"></section>
+  </section>
 
   <section class="how">
     <h2>它怎么判断</h2>
+    <p class="note" style="margin:0 0 8px">一键查：用登记过的原作指纹去认，再从这份里扒痕迹：托管账号（GitHub、Gitee、Cloudflare、Netlify、Vercel 等）、统计 ID（同一个 ID 就是同一个人的网站）、新接的服务器域名、文档作者和最后修改人、压缩包打包时间和备注、图片的作者和软件信息、电脑用户名、内嵌密钥（打码）。</p>
     <ol>
       <li><b>代码原样</b>：把两边的代码切成连续片段逐段比对，算出原作有多少被原样搬进了疑似版本。</li>
       <li><b>改名后的结构</b>：把变量名、文字都抹掉只看骨架，改了名字、换了文案也能认出来。</li>
@@ -73,6 +120,6 @@
     <p><a href="https://github.com/pluie733/xsj-suyuan" target="_blank" rel="noopener">GitHub 源码</a></p>
   </footer>
 </main>
-<script src="app.js?v=2"></script>
+<script src="app.js?v=3"></script>
 </body>
 </html>
