@@ -1,39 +1,111 @@
-// 小手机溯源 · 抓取代理
-// 只做一件事：帮浏览器读取公开网页上的文件（绕开跨域限制）。比对全部在用户自己的浏览器里完成。
-const MAX = 8 * 1024 * 1024; // 单个文件最大 8MB
+// 小手机溯源 · 服务端
+// 1) /api/fetch   抓取代理（只读公开网页，比对在浏览器里做）
+// 2) 原作登记：只存指纹（数字），不存文件
+// 3) 一键查：疑似版本的指纹去所有登记过的原作里找
+// 存储：D1，绑定名 DB
+const MAX = 8 * 1024 * 1024;
+const CORS = { 'access-control-allow-origin': '*', 'access-control-expose-headers': 'x-final-url,content-type,content-disposition', 'access-control-allow-headers': '*', 'access-control-allow-methods': 'GET,POST,OPTIONS' };
+const json = (o, s = 200) => new Response(JSON.stringify(o), { status: s, headers: { ...CORS, 'content-type': 'application/json; charset=utf-8' } });
+const now = () => Date.now();
+async function sha(s) { const h = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s)); return [...new Uint8Array(h)].map(b => b.toString(16).padStart(2, '0')).join(''); }
+const rid = n => { const b = new Uint8Array(n); crypto.getRandomValues(b); return [...b].map(x => x.toString(16).padStart(2, '0')).join(''); };
 
 function bad(host) {
   return /^(localhost|127\.|10\.|192\.168\.|169\.254\.|0\.|\[?::1\]?$)/i.test(host) ||
     /^172\.(1[6-9]|2\d|3[01])\./.test(host) || host.endsWith('.local') || host.endsWith('.internal');
 }
 
+let ready = false;
+async function init(db) {
+  if (ready) return;
+  await db.batch([
+    db.prepare(`CREATE TABLE IF NOT EXISTS works(id TEXT PRIMARY KEY, name TEXT, author TEXT, contact TEXT, kinds TEXT, np INTEGER, nc INTEGER, ni INTEGER, admin TEXT, created INTEGER, hidden INTEGER DEFAULT 0)`),
+    db.prepare(`CREATE TABLE IF NOT EXISTS fp(h INTEGER, k TEXT, w TEXT, PRIMARY KEY(k,h,w))`),
+    db.prepare(`CREATE INDEX IF NOT EXISTS ix_fp_w ON fp(w)`),
+    db.prepare(`CREATE TABLE IF NOT EXISTS rate(k TEXT PRIMARY KEY, n INTEGER, t INTEGER)`)
+  ]);
+  ready = true;
+}
+async function rate(db, key, max) {
+  const k = key + '|' + Math.floor(now() / 3600e3);
+  const r = await db.prepare(`INSERT INTO rate(k,n,t) VALUES(?,1,?) ON CONFLICT(k) DO UPDATE SET n=n+1 RETURNING n`).bind(k, now()).first();
+  if (Math.random() < .02) await db.prepare(`DELETE FROM rate WHERE t < ?`).bind(now() - 7200e3).run();
+  if (r && r.n > max) throw new Error('操作太频繁了，过一会儿再试');
+}
+
+async function api(req, env, p, url) {
+  const db = env.DB; if (!db) return json({ error: '服务器还没有绑定数据库' }, 500);
+  await init(db);
+  const ip = req.headers.get('cf-connecting-ip') || 'x';
+  const iph = (await sha('xsj|ip|' + ip)).slice(0, 16);
+  try {
+    // 登记原作：只存指纹，不存文件
+    if (p === '/api/register' && req.method === 'POST') {
+      await rate(db, 'reg|' + iph, 20);
+      const b = await req.json();
+      const name = String(b.name || '').trim().slice(0, 40), author = String(b.author || '').trim().slice(0, 30), contact = String(b.contact || '').trim().slice(0, 60);
+      const kinds = String(b.kinds || '').slice(0, 40);
+      if (!name || !author) throw new Error('请填作品名和作者');
+      const fp = b.fp || {}; const clean = a => [...new Set((Array.isArray(a) ? a : []).map(x => x >>> 0))].slice(0, 30000);
+      const P = clean(fp.p), C = clean(fp.c), I = clean(fp.i);
+      if (P.length + C.length + I.length < 10) throw new Error('内容太少，登记不了');
+      const id = rid(5), admin = rid(9);
+      const st = [db.prepare(`INSERT INTO works(id,name,author,contact,kinds,np,nc,ni,admin,created) VALUES(?,?,?,?,?,?,?,?,?,?)`).bind(id, name, author, contact, kinds, P.length, C.length, I.length, await sha('xsj|admin|' + admin), now())];
+      for (const [k, arr] of [['p', P], ['c', C], ['i', I]]) for (let i = 0; i < arr.length; i += 4000) st.push(db.prepare(`INSERT OR IGNORE INTO fp(h,k,w) SELECT value, ?, ? FROM json_each(?)`).bind(k, id, JSON.stringify(arr.slice(i, i + 4000))));
+      await db.batch(st);
+      return json({ id, admin });
+    }
+    // 一键查：拿疑似版本的指纹去所有登记过的原作里找
+    if (p === '/api/lookup' && req.method === 'POST') {
+      await rate(db, 'look|' + iph, 200);
+      const b = await req.json(); const fp = b.fp || {}; const clean = a => [...new Set((Array.isArray(a) ? a : []).map(x => x >>> 0))].slice(0, 30000);
+      const Q = { p: clean(fp.p), c: clean(fp.c), i: clean(fp.i) }; const hits = new Map();
+      for (const k of ['p', 'c', 'i']) for (let i = 0; i < Q[k].length; i += 4000) {
+        const rows = (await db.prepare(`SELECT w, COUNT(*) n FROM fp WHERE k=? AND h IN (SELECT value FROM json_each(?)) GROUP BY w`).bind(k, JSON.stringify(Q[k].slice(i, i + 4000))).all()).results;
+        for (const r of rows) { const o = hits.get(r.w) || { p: 0, c: 0, i: 0 }; o[k] += r.n; hits.set(r.w, o); }
+      }
+      const out = [];
+      for (const [w, h] of hits) {
+        const x = await db.prepare(`SELECT id,name,author,contact,kinds,np,nc,ni,created FROM works WHERE id=? AND hidden=0`).bind(w).first(); if (!x) continue;
+        const rate2 = (m, n) => n ? m / n : 0;
+        const r = { id: x.id, name: x.name, author: x.author, contact: x.contact, kinds: x.kinds, created: x.created,
+          prose: rate2(h.p, x.np), code: rate2(h.c, x.nc), img: rate2(h.i, x.ni), mp: h.p, mc: h.c, mi: h.i, np: x.np, nc: x.nc, ni: x.ni,
+          ofB: rate2(h.p + h.c + h.i, Q.p.length + Q.c.length + Q.i.length) };
+        r.score = Math.max(r.prose, r.code, r.img * .9);
+        const m = h.p + h.c + h.i; if ((m >= 6 && (r.score >= .05 || r.ofB >= .2)) || (m >= 3 && r.ofB >= .25)) out.push(r);
+      }
+      out.sort((a, b) => b.score - a.score || a.created - b.created);
+      const total = await db.prepare(`SELECT COUNT(*) n FROM works WHERE hidden=0`).first();
+      return json({ results: out.slice(0, 8), registered: total.n });
+    }
+    // 作者删除自己的登记
+    if (p === '/api/unregister' && req.method === 'POST') {
+      const b = await req.json(); const w = await db.prepare(`SELECT admin FROM works WHERE id=?`).bind(String(b.id || '')).first();
+      if (!w || (await sha('xsj|admin|' + String(b.admin || ''))) !== w.admin) throw new Error('管理口令不对');
+      await db.batch([db.prepare(`DELETE FROM fp WHERE w=?`).bind(b.id), db.prepare(`DELETE FROM works WHERE id=?`).bind(b.id)]);
+      return json({ ok: true });
+    }
+    if (p === '/api/stats') { const n = await db.prepare(`SELECT COUNT(*) n FROM works WHERE hidden=0`).first(); return json({ registered: n.n }); }
+  } catch (e) { return json({ error: e.message }, 400); }
+  return json({ error: 'not found' }, 404);
+}
+
 export default {
   async fetch(req, env) {
-    const url = new URL(req.url);
-    if (url.pathname === '/api/fetch') {
-      const cors = { 'access-control-allow-origin': '*', 'access-control-expose-headers': 'x-final-url,content-type' };
-      if (req.method === 'OPTIONS') return new Response(null, { headers: { ...cors, 'access-control-allow-headers': '*' } });
+    const url = new URL(req.url); const p = url.pathname;
+    if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS });
+    if (p === '/api/fetch') {
       let t;
-      try { t = new URL(url.searchParams.get('u') || ''); } catch { return new Response('链接不对', { status: 400, headers: cors }); }
-      if (!/^https?:$/.test(t.protocol) || bad(t.hostname)) return new Response('不支持这个地址', { status: 400, headers: cors });
+      try { t = new URL(url.searchParams.get('u') || ''); } catch { return new Response('链接不对', { status: 400, headers: CORS }); }
+      if (!/^https?:$/.test(t.protocol) || bad(t.hostname)) return new Response('不支持这个地址', { status: 400, headers: CORS });
       try {
-        const r = await fetch(t.toString(), {
-          redirect: 'follow',
-          headers: { 'user-agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1 xsj-suyuan/1.0' },
-          cf: { cacheTtl: 60 }
-        });
-        const len = +r.headers.get('content-length') || 0;
-        if (len > MAX) return new Response('文件太大', { status: 413, headers: cors });
-        const buf = await r.arrayBuffer();
-        if (buf.byteLength > MAX) return new Response('文件太大', { status: 413, headers: cors });
-        return new Response(buf, {
-          status: r.status,
-          headers: { ...cors, 'content-type': r.headers.get('content-type') || 'application/octet-stream', 'x-final-url': r.url, 'cache-control': 'no-store' }
-        });
-      } catch (e) {
-        return new Response('抓取失败：' + e.message, { status: 502, headers: cors });
-      }
+        const r = await fetch(t.toString(), { redirect: 'follow', headers: { 'user-agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1 xsj-suyuan/1.0' } });
+        const len = +r.headers.get('content-length') || 0; if (len > MAX) return new Response('文件太大', { status: 413, headers: CORS });
+        const buf = await r.arrayBuffer(); if (buf.byteLength > MAX) return new Response('文件太大', { status: 413, headers: CORS });
+        return new Response(buf, { status: r.status, headers: { ...CORS, 'content-type': r.headers.get('content-type') || 'application/octet-stream', 'x-final-url': r.url, 'cache-control': 'no-store' } });
+      } catch (e) { return new Response('抓取失败：' + e.message, { status: 502, headers: CORS }); }
     }
+    if (p.startsWith('/api/')) return api(req, env, p, url);
     return env.ASSETS.fetch(req);
   }
 };
