@@ -18,7 +18,7 @@ const CDN_RE = /(cdn\.jsdelivr\.net|unpkg\.com|cdnjs\.cloudflare\.com|cdn\.bootc
 /* ---------------- 读取：链接 ---------------- */
 async function proxied(u) {
   const r = await fetch('/api/fetch?u=' + encodeURIComponent(u));
-  if (!r.ok) throw new Error((await r.text()).slice(0, 80) || ('HTTP ' + r.status));
+  if (!r.ok) { const t = (await r.text()).slice(0, 200); const msg = r.status === 404 ? '网站已经下线或删掉了（404）' : r.status === 401 || r.status === 403 ? '网站挡住了外部访问，或者要登录（' + r.status + '）' : r.status === 410 ? '网站已经删掉了（410）' : r.status >= 500 ? '对方服务器出错（' + r.status + '）' : /^</.test(t) ? '打不开（' + r.status + '）' : (t.slice(0, 80) || 'HTTP ' + r.status); const e = new Error(msg); e.status = r.status; throw e; }
   return { buf: await r.arrayBuffer(), type: r.headers.get('content-type') || '', final: r.headers.get('x-final-url') || u };
 }
 const dec = b => new TextDecoder('utf-8').decode(b);
@@ -422,6 +422,8 @@ function findIds(files, extra) {
 
 
 /* ---------------- 扒痕迹 ---------------- */
+const PLAT = [[/\.edgeone\.(dev|app|site)$|edgeone/i, '腾讯云 EdgeOne'], [/\.pages\.dev$/i, 'Cloudflare Pages'], [/\.workers\.dev$/i, 'Cloudflare Workers'], [/\.github\.io$/i, 'GitHub Pages'], [/\.gitee\.io$/i, 'Gitee Pages'], [/\.netlify\.app$/i, 'Netlify'], [/\.vercel\.app$/i, 'Vercel'], [/\.tcloudbaseapp\.com$/i, '腾讯云开发'], [/\.onrender\.com$/i, 'Render'], [/\.surge\.sh$/i, 'Surge'], [/\.glitch\.me$/i, 'Glitch'], [/\.(web|firebaseapp)\.(app|com)$/i, 'Firebase']];
+const platOf = h => { for (const [re, n] of PLAT) if (re.test(h)) return n; return '自己的域名'; };
 const HOST_RULES = [
   [/([a-z0-9-]+)\.github\.io/gi, 'GitHub Pages 账号'], [/github\.com\/([\w-]{2,39})\/([\w.-]+)/gi, 'GitHub 仓库'],
   [/raw\.githubusercontent\.com\/([\w-]{2,39})\/([\w.-]+)/gi, 'GitHub 仓库'], [/cdn\.jsdelivr\.net\/gh\/([\w-]{2,39})\/([\w.-]+)/gi, 'GitHub 仓库'],
@@ -482,7 +484,7 @@ function traces(side, other) {
     }
     const t = f.text;
     for (const [re, kind] of HOST_RULES) for (const m of t.matchAll(re)) { const v = m.slice(1).filter(Boolean).join('/'); if (!/^(www|cdn|api|raw|gist|user|username|example|your-?name|xxx)$/i.test(m[1]) && !LIB_OWNER.test(m[1]) && !(other && oText.includes(v))) add(kind, v, '', f.name); }
-    for (const [re, kind] of STAT_RULES) for (const m of t.matchAll(re)) { const v = m.slice(1).filter(Boolean)[0]; if (v) add(kind, v, '同一个统计 ID 说明这些网站属于同一个人', f.name); }
+    for (const [re, kind] of STAT_RULES) for (const m of t.matchAll(re)) { const v = m.slice(1).filter(Boolean)[0]; if (v && !(other && oText.includes(v))) add(kind, v, '同一个统计 ID 说明这些网站属于同一个人', f.name); }
     for (const [re, kind] of KEY_RULES) for (const m of t.matchAll(re)) add(kind, maskKey(m[0]), '已打码；能看出这份是谁的接口在付钱', f.name);
     for (const m of t.matchAll(/(?:[A-Za-z]:\\\\?(?:Users|Documents and Settings)\\\\?|\/Users\/|\/home\/)([^\\/\s"'<>]{2,30})/g)) if (!/^(runner|user|admin|public|shared|default|guest|ubuntu|node|root|vsts)$/i.test(m[1])) add('电脑用户名', m[1], m[0].slice(0, 60), f.name);
     for (const m of t.matchAll(/sourceMappingURL=([^\s*'"]+)/g)) add('源码映射文件', m[1].slice(0, 80), '可能带着原始文件路径', f.name);
@@ -822,15 +824,16 @@ $('#goH').onclick = async () => {
         const B = { ...(await crawl(c.url, () => {})), src: c.url };
         if (!B.files.length) throw new Error('打不开或者需要登录');
         const r = await analyse(A, B, () => {}); const v0 = judge(r); const sc = v0.score; const v = { score: sc, cls: sc >= 35 ? 'red' : '', level: sc >= 70 ? '高度相似' : sc >= 35 ? '明显相似' : sc >= 15 ? '部分相似' : '不像同一份', reasons: sc >= 35 ? v0.reasons : [] };
-        if (v.score < 15) { card.innerHTML = `<h3>${esc(c.host)} <small>${esc(c.why.join(' · '))}</small></h3><p class="note">${esc(v.level)} · ${v.score}，只是${c.strong ? '用了同一份公共文件' : '标题一样'}，内容对不上，跳过。<a href="${esc(c.url)}" target="_blank" rel="noopener">${esc(c.host)}</a></p>`; card.classList.add('weak'); continue; }
-        const T = r.trB || []; const ids = r.idsB.filter(x => x.onlyB);
+        if (v.score < 15) { card.innerHTML = `<h3>${esc(c.host)} <small>${esc(c.why.join(' · '))}</small></h3><p class="note">${esc(v.level)} · ${v.score}，只是${c.strong ? '用了同一份公共文件' : '标题一样'}，内容对不上，跳过。</p>`; card.classList.add('weak'); continue; }
+        // 只留贩子这边的：原作里出现过的一律不算
+        const srv = (r.trB || []).filter(x => /新接|账号|仓库|项目|云开发|穿透|统计/.test(x.kind));
+        const ids = r.idsB.filter(x => x.onlyB);
         card.innerHTML = `<h3>${esc(c.host)} <small>${esc(c.why.join(' · '))}</small></h3>
           <p><span class="chip ${v.cls === 'red' ? 'r' : ''}">${esc(v.level)} · ${v.score}</span> ${v.reasons.map(x => `<span class="chip">${esc(x)}</span>`).join(' ')}</p>
-          <p class="note" style="word-break:break-all"><a href="${esc(c.url)}" target="_blank" rel="noopener">${esc(c.url)}</a>${c.last ? ' · 最近一次被收录 ' + new Date(c.last).toLocaleDateString('zh-CN') : ''}</p>
-          ${T.length ? `<ul class="lst">${T.slice(0, 12).map(x => `<li><em>${esc(x.kind)}</em> · <b style="font-weight:600">${esc(x.val)}</b>${x.ctx ? `<br><small>${esc(x.ctx)}</small>` : ''}</li>`).join('')}</ul>` : ''}
-          ${ids.length ? `<ul class="lst">${ids.slice(0, 10).map(x => `<li><em>${esc(x.kind)}</em> · <b style="font-weight:600">${esc(x.id)}</b> <span class="chip r" style="font-size:10px;padding:0 6px">原作没有</span><br><small>…${esc(x.ctx)}…</small></li>`).join('')}</ul>` : ''}
-          ${!T.length && !ids.length ? '<p class="note">没扒到额外线索。网站本身的域名就可以拿去向托管平台举报。</p>' : ''}`;
-      } catch (e) { card.innerHTML = `<h3>${esc(c.host)} <small>${esc(c.why.join(' · '))}</small></h3><p class="note">${esc(e.message)} · <a href="${esc(c.url)}" target="_blank" rel="noopener">${esc(c.url)}</a></p>`; }
+          <ul class="lst"><li><em>贩子的网站</em> · <b style="font-weight:600">${esc(c.host)}</b><br><small>托管在 ${esc(platOf(c.host))}${c.last ? ' · 最近一次被收录 ' + new Date(c.last).toLocaleDateString('zh-CN') : ''} · <a href="${esc(c.url)}" target="_blank" rel="noopener">打开</a></small></li>
+          ${srv.length ? srv.slice(0, 12).map(x => `<li><em>贩子的${esc(x.kind.replace('（原作没有）', '').replace(/^新接的/, ''))}</em> · <b style="font-weight:600">${esc(x.val)}</b><br><small>原作里没有，是贩子加的</small></li>`).join('') : `<li><em>贩子自己的服务器</em> · 没有发现<br><small>没接新的服务器，只是原样挂在上面的网站上</small></li>`}
+          ${ids.slice(0, 8).map(x => `<li><em>${esc(x.kind)}</em> · <b style="font-weight:600">${esc(x.id)}</b> <span class="chip r" style="font-size:10px;padding:0 6px">原作没有</span><br><small>…${esc(x.ctx)}…</small></li>`).join('')}</ul>`;
+      } catch (e) { card.innerHTML = `<h3>${esc(c.host)} <small>${esc(c.why.join(' · '))}</small></h3><ul class="lst"><li><em>贩子的网站</em> · <b style="font-weight:600">${esc(c.host)}</b><br><small>托管在 ${esc(platOf(c.host))}${c.last ? ' · 最近一次被收录 ' + new Date(c.last).toLocaleDateString('zh-CN') : ''}</small></li><li><em>现在</em> · ${esc(e.message)}<br><small>内容读不到，没法比对；${c.strong ? '它用过你一模一样的文件' : '只知道标题一样'}</small></li></ul>`; if (!c.strong) card.classList.add('weak'); }
     }
     [...list.querySelectorAll('.blk.weak')].forEach(x => list.appendChild(x));
     if (cands.length > check.length) { const more = document.createElement('div'); more.className = 'blk'; more.innerHTML = `<h3>还有 ${cands.length - check.length} 个</h3><ul class="lst">${cands.slice(check.length).map(c => `<li><a href="${esc(c.url)}" target="_blank" rel="noopener">${esc(c.host)}</a> <small>${esc(c.why.join(' · '))}</small></li>`).join('')}</ul>`; list.appendChild(more); }
