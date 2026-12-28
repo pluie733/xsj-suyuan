@@ -24,13 +24,18 @@ async function init(db) {
     db.prepare(`CREATE INDEX IF NOT EXISTS ix_fp_w ON fp(w)`),
     db.prepare(`CREATE TABLE IF NOT EXISTS rate(k TEXT PRIMARY KEY, n INTEGER, t INTEGER)`)
   ]);
-  ready = true;
+  let ok = true; try { await db.prepare(`ALTER TABLE works ADD COLUMN sk TEXT`).run(); } catch (e) { ok = /duplicate column/i.test(String(e && e.message)); }
+  ready = ok;
 }
+// 每份原作只存一行：每类指纹里取最小的 SK 个做「抽样指纹」，登记只写 1 行，不再按条写指纹表
+const SK = 600;
+const sketch = a => [...a].sort((x, y) => x - y).slice(0, SK);
+const RL = new Map();
 async function rate(db, key, max) {
-  const k = key + '|' + Math.floor(now() / 3600e3);
-  const r = await db.prepare(`INSERT INTO rate(k,n,t) VALUES(?,1,?) ON CONFLICT(k) DO UPDATE SET n=n+1 RETURNING n`).bind(k, now()).first();
-  if (Math.random() < .02) await db.prepare(`DELETE FROM rate WHERE t < ?`).bind(now() - 7200e3).run();
-  if (r && r.n > max) throw new Error('操作太频繁了，过一会儿再试');
+  // 频率限制放在内存里，不写数据库（写数据库会吃掉每天的免费写入额度）
+  const k = key + '|' + Math.floor(now() / 3600e3); const n = (RL.get(k) || 0) + 1; RL.set(k, n);
+  if (RL.size > 5000) RL.clear();
+  if (n > max) throw new Error('操作太频繁了，过一会儿再试');
 }
 
 async function api(req, env, p, url) {
@@ -50,9 +55,8 @@ async function api(req, env, p, url) {
       const P = clean(fp.p), C = clean(fp.c), I = clean(fp.i);
       if (P.length + C.length + I.length < 10) throw new Error('内容太少，登记不了');
       const id = rid(5), admin = rid(9);
-      const st = [db.prepare(`INSERT INTO works(id,name,author,contact,kinds,np,nc,ni,admin,created) VALUES(?,?,?,?,?,?,?,?,?,?)`).bind(id, name, author, contact, kinds, P.length, C.length, I.length, await sha('xsj|admin|' + admin), now())];
-      for (const [k, arr] of [['p', P], ['c', C], ['i', I]]) for (let i = 0; i < arr.length; i += 4000) st.push(db.prepare(`INSERT OR IGNORE INTO fp(h,k,w) SELECT value, ?, ? FROM json_each(?)`).bind(k, id, JSON.stringify(arr.slice(i, i + 4000))));
-      await db.batch(st);
+      const sk = JSON.stringify({ p: sketch(P), c: sketch(C), i: sketch(I) });
+      await db.prepare(`INSERT INTO works(id,name,author,contact,kinds,np,nc,ni,admin,created,sk) VALUES(?,?,?,?,?,?,?,?,?,?,?)`).bind(id, name, author, contact, kinds, P.length, C.length, I.length, await sha('xsj|admin|' + admin), now(), sk).run();
       return json({ id, admin });
     }
     // 一键查：拿疑似版本的指纹去所有登记过的原作里找
@@ -60,14 +64,25 @@ async function api(req, env, p, url) {
       await rate(db, 'look|' + iph, 200);
       const b = await req.json(); const fp = b.fp || {}; const clean = a => [...new Set((Array.isArray(a) ? a : []).map(x => x >>> 0))].slice(0, 30000);
       const Q = { p: clean(fp.p), c: clean(fp.c), i: clean(fp.i) }; const hits = new Map();
-      for (const k of ['p', 'c', 'i']) for (let i = 0; i < Q[k].length; i += 4000) {
+      const QS = { p: new Set(Q.p), c: new Set(Q.c), i: new Set(Q.i) };
+      let all; try { all = (await db.prepare(`SELECT id,name,author,contact,kinds,np,nc,ni,created,sk FROM works WHERE hidden=0 ORDER BY created DESC LIMIT 20000`).all()).results; }
+      catch (e) { all = (await db.prepare(`SELECT id,name,author,contact,kinds,np,nc,ni,created FROM works WHERE hidden=0 ORDER BY created DESC LIMIT 20000`).all()).results; }
+      const legacy = all.filter(x => !x.sk).map(x => x.id);
+      // 新登记：用抽样指纹估算原作有多少落在这份里
+      for (const x of all) if (x.sk) {
+        let S; try { S = JSON.parse(x.sk) } catch (e) { continue }
+        const o = {}; for (const k of ['p', 'c', 'i']) { const arr = S[k] || []; const m = arr.filter(h => QS[k].has(h)).length; const n = { p: x.np, c: x.nc, i: x.ni }[k]; o[k] = arr.length ? Math.round(m / arr.length * n) : 0; }
+        if (o.p + o.c + o.i) hits.set(x.id, o);
+      }
+      // 旧登记（改版前的）：还按原来的方法查
+      if (legacy.length) for (const k of ['p', 'c', 'i']) for (let i = 0; i < Q[k].length; i += 4000) {
         const rows = (await db.prepare(`SELECT w, COUNT(*) n FROM fp WHERE k=? AND h IN (SELECT value FROM json_each(?)) GROUP BY w`).bind(k, JSON.stringify(Q[k].slice(i, i + 4000))).all()).results;
         for (const r of rows) { const o = hits.get(r.w) || { p: 0, c: 0, i: 0 }; o[k] += r.n; hits.set(r.w, o); }
       }
-      const out = [];
+      const byId = new Map(all.map(x => [x.id, x])); const out = [];
       for (const [w, h] of hits) {
-        const x = await db.prepare(`SELECT id,name,author,contact,kinds,np,nc,ni,created FROM works WHERE id=? AND hidden=0`).bind(w).first(); if (!x) continue;
-        const rate2 = (m, n) => n ? m / n : 0;
+        const x = byId.get(w); if (!x) continue;
+        const rate2 = (m, n) => n ? Math.min(1, m / n) : 0;
         const r = { id: x.id, name: x.name, author: x.author, contact: x.contact, kinds: x.kinds, created: x.created,
           prose: rate2(h.p, x.np), code: rate2(h.c, x.nc), img: rate2(h.i, x.ni), mp: h.p, mc: h.c, mi: h.i, np: x.np, nc: x.nc, ni: x.ni,
           ofB: rate2(h.p + h.c + h.i, Q.p.length + Q.c.length + Q.i.length) };
@@ -75,14 +90,15 @@ async function api(req, env, p, url) {
         const m = h.p + h.c + h.i; if ((m >= 6 && (r.score >= .05 || r.ofB >= .2)) || (m >= 3 && r.ofB >= .25)) out.push(r);
       }
       out.sort((a, b) => b.score - a.score || a.created - b.created);
-      const total = await db.prepare(`SELECT COUNT(*) n FROM works WHERE hidden=0`).first();
-      return json({ results: out.slice(0, 8), registered: total.n });
+      return json({ results: out.slice(0, 8), registered: all.length });
     }
     // 作者删除自己的登记
     if (p === '/api/unregister' && req.method === 'POST') {
       const b = await req.json(); const w = await db.prepare(`SELECT admin FROM works WHERE id=?`).bind(String(b.id || '')).first();
       if (!w || (await sha('xsj|admin|' + String(b.admin || ''))) !== w.admin) throw new Error('管理口令不对');
-      await db.batch([db.prepare(`DELETE FROM fp WHERE w=?`).bind(b.id), db.prepare(`DELETE FROM works WHERE id=?`).bind(b.id)]);
+      const lg = await db.prepare(`SELECT sk FROM works WHERE id=?`).bind(b.id).first();
+      if (lg && !lg.sk) await db.prepare(`DELETE FROM fp WHERE w=?`).bind(b.id).run();
+      await db.prepare(`DELETE FROM works WHERE id=?`).bind(b.id).run();
       return json({ ok: true });
     }
     if (p === '/api/stats') { const n = await db.prepare(`SELECT COUNT(*) n FROM works WHERE hidden=0`).first(); return json({ registered: n.n }); }
