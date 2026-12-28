@@ -101,7 +101,7 @@ async function hunt(u) {
   const title = ((html.match(/<title[^>]*>([^<]{2,80})<\/title>/i) || [])[1] || '').trim();
   const srcs = new Set();
   for (const m of html.matchAll(/(?:<(?:script[^>]+src|link[^>]+href)=|["'`])["']?((?:\.?\/)?[\w\/.-]+\.(?:m?js|css)(?:\?[^"'`#\s]*)?)["'`]/gi)) {
-    try { const x = new URL(m[1], origin); if (x.hostname === origin.hostname && /\.(m?js|css)(\?|$)/i.test(x.pathname)) srcs.add(x.toString()); } catch {}
+    try { const x = new URL(m[1], origin); if (x.hostname === origin.hostname && /\.(m?js|css)(\?|$)/i.test(x.pathname) && !/(vendor|leaflet|react|vue|jquery|bootstrap|polyfill|lodash|katex|highlight|chunk-vendors|runtime|framework|font)/i.test(x.pathname.split('/').pop())) srcs.add(x.toString()); } catch {}
   }
   const files = [];
   for (const s of [...srcs].slice(0, 12)) {
